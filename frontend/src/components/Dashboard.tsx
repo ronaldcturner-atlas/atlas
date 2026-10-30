@@ -79,6 +79,12 @@ export default function Dashboard() {
   const buildBlockId = buildWorkspaceMatch ? Number(buildWorkspaceMatch[1]) : null
   const blockUsersMatch = location.pathname.match(/^\/schedule-blocks\/(\d+)\/users$/)
   const blockUsersId = blockUsersMatch ? Number(blockUsersMatch[1]) : null
+  const blockUsersSearch = new URLSearchParams(location.search)
+  const blockUsersWorkloadVersionId = blockUsersSearch.get('workload_version_id')
+  const blockUsersOptimizerRunId = blockUsersSearch.get('optimizer_run_id')
+  const blockUsersReturnPath = blockUsersId !== null && blockUsersWorkloadVersionId
+    ? `/schedule-blocks/${blockUsersId}/build${blockUsersOptimizerRunId ? `?optimizer_run_id=${encodeURIComponent(blockUsersOptimizerRunId)}` : ''}`
+    : '/schedule-blocks'
   const violationReportMatch = location.pathname.match(/^\/schedule-versions\/(\d+)\/violations$/)
   const violationVersionId = violationReportMatch ? Number(violationReportMatch[1]) : null
   const [facilitiesRefreshToken, setFacilitiesRefreshToken] = React.useState(0)
@@ -196,7 +202,11 @@ export default function Dashboard() {
             <ScheduleVersionViolationReport versionId={violationVersionId} />
           )}
           {!effectiveUserView && activeView === 'schedule-blocks' && violationVersionId === null && blockUsersId !== null && (
-            <ScheduleBlockUsersView blockId={blockUsersId} onBack={() => navigate('/schedule-blocks')} />
+            <ScheduleBlockUsersView
+              blockId={blockUsersId}
+              onBack={() => navigate(blockUsersReturnPath)}
+              backLabel={blockUsersWorkloadVersionId ? 'Back to Schedule Build Workspace' : 'Back to Schedule Blocks'}
+            />
           )}
           {activeView === 'schedule-blocks' && violationVersionId === null && blockUsersId === null && buildBlockId !== null && (
             <ScheduleBuildWorkspace

@@ -24,7 +24,10 @@ from .models import (
     ShiftTemplate,
 )
 from .optimizer import optimize_schedule_version
-from .workload_feasibility import _aggregate_hour_rule_bounds
+from .workload_feasibility import (
+    _aggregate_hour_rule_bounds,
+    _target_adjustment_preview,
+)
 
 
 class ExplainWorkloadFeasibilityCommandTests(TestCase):
@@ -65,6 +68,43 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
         self.assertEqual(report['fte_adjustment_preview']['direction'], 'increase_maximum')
         self.assertEqual(report['fte_adjustment_preview']['required_adjustment_hours'], 10)
         self.assertEqual(report['fte_adjustment_preview']['recommended_target_change_percent'], 250)
+
+    def test_maximum_adjustment_crosses_whole_shift_capacity_in_one_pass(self):
+        physician_rows = [
+            {
+                'physician_id': index,
+                'physician': f'Physician {index}',
+                'fte': 1.0,
+                'current_target_hours': 120.0,
+                'effective_min_hours': 115.0,
+                'effective_max_hours': 125.0,
+            }
+            for index in range(1, 10)
+        ]
+
+        preview = _target_adjustment_preview(
+            'maximum_infeasible',
+            physician_rows,
+            Decimal('1332'),
+            Decimal('0'),
+            Decimal('1116'),
+            Decimal('4'),
+        )
+
+        self.assertTrue(preview['can_preview'])
+        self.assertEqual(preview['required_adjustment_hours'], 216.0)
+        self.assertEqual(
+            sum(
+                int(Decimal(str(row['proposed_maximum_hours'])) / Decimal('4'))
+                * 4
+                for row in preview['proposals']
+            ),
+            1332,
+        )
+        self.assertTrue(all(
+            row['proposed_maximum_hours'] == 148.0
+            for row in preview['proposals']
+        ))
 
     def setUp(self):
         self.domain = Domain.objects.create(name='Physician', active=True)
@@ -169,16 +209,20 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
         self.assertEqual(preview['total_applicable_target_hours'], 26.0)
         self.assertAlmostEqual(preview['recommended_target_change_percent'], 1000 / 26)
         self.assertEqual(preview['adjustment_hours_per_fte'], 7)
-        proposals = {row['physician']: row for row in preview['proposals']}
-        self.assertAlmostEqual(proposals['Workload Turner']['adjustment_hours'], 5)
-        self.assertAlmostEqual(proposals['Workload Full']['adjustment_hours'], 5)
+        # A ten-hour shift cannot be made feasible by lowering both six-hour
+        # minimums to one hour: each would still consume a complete shift of
+        # achievable capacity. One bound must cross the zero-hour boundary.
+        self.assertEqual(
+            sorted(row['adjustment_hours'] for row in preview['proposals']),
+            [0.0, 6.0],
+        )
         self.assertLessEqual(
             sum(row['proposed_minimum_hours'] for row in preview['proposals']),
             aggregate['total_available_scheduled_hours'],
         )
         self.assertAlmostEqual(
             sum(row['proposed_bound_hours'] for row in preview['proposals']),
-            2.0,
+            6.0,
         )
         self.assertTrue(all(
             row['proposed_target_hours'] == int(row['proposed_target_hours'])
@@ -201,16 +245,19 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
         self.assertEqual(preview['total_applicable_target_hours'], 4.0)
         self.assertEqual(preview['recommended_target_change_percent'], 250.0)
         self.assertEqual(preview['adjustment_hours_per_fte'], 7)
-        proposals = {row['physician']: row for row in preview['proposals']}
-        self.assertAlmostEqual(proposals['Workload Turner']['adjustment_hours'], 5)
-        self.assertAlmostEqual(proposals['Workload Full']['adjustment_hours'], 5)
+        # Raising both four-hour maxima to nine hours still permits zero
+        # complete ten-hour shifts. One bound must cross ten hours instead.
+        self.assertEqual(
+            sorted(row['adjustment_hours'] for row in preview['proposals']),
+            [0.0, 6.0],
+        )
         self.assertGreaterEqual(
             sum(row['proposed_maximum_hours'] for row in preview['proposals']),
             aggregate['total_available_scheduled_hours'],
         )
         self.assertAlmostEqual(
             sum(row['proposed_bound_hours'] for row in preview['proposals']),
-            18.0,
+            14.0,
         )
 
     def test_manual_only_capacity_counts_only_exact_fixed_coverage(self):

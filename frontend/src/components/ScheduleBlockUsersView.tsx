@@ -90,7 +90,7 @@ type PartialResponse = {
   manual_override_count: number
 }
 
-type Props = { blockId: number; onBack: () => void }
+type Props = { blockId: number; onBack: () => void; backLabel?: string }
 type NumericPlanKey = 'target_hours' | 'min_hours_adjustment' | 'max_hours_adjustment' | 'minimum_hours' | 'maximum_hours' | 'target_shifts' | 'min_shifts_adjustment' | 'max_shifts_adjustment' | 'minimum_shifts' | 'maximum_shifts'
 
 const numericKeys: NumericPlanKey[] = [
@@ -138,7 +138,7 @@ function sectionLabel(section: string) {
   } as Record<string, string>)[section] || section.replace(/_/g, ' ')
 }
 
-export default function ScheduleBlockUsersView({ blockId, onBack }: Props) {
+export default function ScheduleBlockUsersView({ blockId, onBack, backLabel = 'Back to Schedule Blocks' }: Props) {
   const location = useLocation()
   const [data, setData] = useState<BlockPlanResponse | null>(null)
   const [rows, setRows] = useState<PlanRow[]>([])
@@ -287,6 +287,8 @@ export default function ScheduleBlockUsersView({ blockId, onBack }: Props) {
   const saveRows = async () => {
     setBusy(true); setError('')
     try {
+      const returnToBuildWorkspace = workloadRecommendationStaged
+        && new URLSearchParams(location.search).has('workload_version_id')
       const payload = rows.map((row) => Object.fromEntries([
         ['physician_id', row.physician_id],
         ...numericKeys.map((key) => [key, row[key] ?? '']),
@@ -298,6 +300,10 @@ export default function ScheduleBlockUsersView({ blockId, onBack }: Props) {
       await jsonOrError(await fetch(`${API_BASE}/schedule-blocks/${blockId}/users/`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ users: payload }),
       }))
+      if (returnToBuildWorkspace) {
+        onBack()
+        return
+      }
       await load()
       setWorkloadRecommendationStaged(false)
     } catch (reason) { setError(displayError(reason)) } finally { setBusy(false) }
@@ -363,7 +369,7 @@ export default function ScheduleBlockUsersView({ blockId, onBack }: Props) {
   return <div className="facilities-view-card block-users-view">
     <div className="facilities-header">
       <div><h2>{data.schedule_block.generated_name || data.schedule_block.name} · Users</h2><p className="muted">Block-specific planning only · {data.schedule_block.start_date} through {data.schedule_block.end_date}</p></div>
-      <button type="button" onClick={onBack}>Back to Schedule Blocks</button>
+      <button type="button" onClick={onBack}>{backLabel}</button>
     </div>
     {data.read_only && <div className="block-plan-notice">This published or Preview block is read only.</div>}
     {error && <div className="facilities-error">{error}</div>}

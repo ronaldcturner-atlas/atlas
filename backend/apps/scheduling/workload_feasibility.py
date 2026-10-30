@@ -407,6 +407,108 @@ def _target_adjustment_preview(
         if not advanced:
             break
 
+    # Feasibility is measured in complete shift-hour increments. A numeric
+    # maximum can therefore contain unusable remainder hours (for example,
+    # 150 hours with a four-hour granularity only permits 148 usable hours).
+    # Allocate the required usable-capacity units proportionally, then move
+    # each affected bound far enough to cross its next whole-shift boundary.
+    # Without this step, a recommendation can save successfully while leaving
+    # the exact same aggregate feasibility warning for a second pass.
+    if hour_granularity is not None and hour_granularity > Decimal('1'):
+        required_units = int(
+            (required / hour_granularity).to_integral_value(
+                rounding=ROUND_CEILING,
+            )
+        )
+        raw_units = {
+            row['physician_id']: (
+                Decimal(required_units)
+                * Decimal(str(row['current_target_hours']))
+                / total_target
+            )
+            for row in candidates
+        }
+        unit_capacities = {}
+        for row in candidates:
+            physician_id = row['physician_id']
+            if direction == 'decrease_minimum':
+                current_achievable = _ceil_to_granularity(
+                    Decimal(str(row[current_key])), hour_granularity,
+                )
+                unit_capacities[physician_id] = int(
+                    (current_achievable / hour_granularity).to_integral_value(
+                        rounding=ROUND_FLOOR,
+                    )
+                )
+            else:
+                unit_capacities[physician_id] = None
+
+        allocated_units = {}
+        for row in candidates:
+            physician_id = row['physician_id']
+            allocation = int(
+                raw_units[physician_id].to_integral_value(rounding=ROUND_FLOOR)
+            )
+            capacity = unit_capacities[physician_id]
+            allocated_units[physician_id] = (
+                min(allocation, capacity) if capacity is not None else allocation
+            )
+        remaining_units = required_units - sum(allocated_units.values())
+        by_unit_fraction = sorted(
+            candidates,
+            key=lambda row: (
+                raw_units[row['physician_id']]
+                - raw_units[row['physician_id']].to_integral_value(
+                    rounding=ROUND_FLOOR,
+                ),
+                Decimal(str(row['current_target_hours'])),
+            ),
+            reverse=True,
+        )
+        while remaining_units > 0 and by_unit_fraction:
+            advanced = False
+            for row in by_unit_fraction:
+                if remaining_units <= 0:
+                    break
+                physician_id = row['physician_id']
+                capacity = unit_capacities[physician_id]
+                if (
+                    capacity is not None
+                    and allocated_units[physician_id] >= capacity
+                ):
+                    continue
+                allocated_units[physician_id] += 1
+                remaining_units -= 1
+                advanced = True
+            if not advanced:
+                break
+
+        for row in candidates:
+            physician_id = row['physician_id']
+            current = Decimal(str(row[current_key]))
+            units = Decimal(allocated_units[physician_id])
+            if direction == 'increase_maximum':
+                current_achievable = _floor_to_granularity(
+                    current, hour_granularity,
+                )
+                proposed_bound = (
+                    current_achievable + units * hour_granularity
+                ).to_integral_value(rounding=ROUND_CEILING)
+                whole_adjustments[physician_id] = max(
+                    proposed_bound - current, Decimal('0'),
+                )
+            else:
+                current_achievable = _ceil_to_granularity(
+                    current, hour_granularity,
+                )
+                proposed_bound = max(
+                    current_achievable - units * hour_granularity,
+                    Decimal('0'),
+                ).to_integral_value(rounding=ROUND_FLOOR)
+                whole_adjustments[physician_id] = max(
+                    current - proposed_bound, Decimal('0'),
+                )
+
     total_fte = sum((Decimal(str(row.get('fte') or 0)) for row in candidates), Decimal('0'))
 
     proposals = []
@@ -450,6 +552,34 @@ def _target_adjustment_preview(
             'proposed_bound_hours': _number(max(proposed_bound, Decimal('0'))),
         })
     applied_total = sum(whole_adjustments.values(), Decimal('0'))
+    if hour_granularity is not None:
+        achievable_applied_total = sum(
+            (
+                _floor_to_granularity(
+                    Decimal(str(row[current_key]))
+                    + whole_adjustments[row['physician_id']],
+                    hour_granularity,
+                )
+                - _floor_to_granularity(
+                    Decimal(str(row[current_key])), hour_granularity,
+                )
+                if direction == 'increase_maximum'
+                else _ceil_to_granularity(
+                    Decimal(str(row[current_key])), hour_granularity,
+                )
+                - _ceil_to_granularity(
+                    max(
+                        Decimal(str(row[current_key]))
+                        - whole_adjustments[row['physician_id']],
+                        Decimal('0'),
+                    ),
+                    hour_granularity,
+                )
+            )
+            for row in candidates
+        )
+    else:
+        achievable_applied_total = applied_total
     return {
         'direction': direction,
         'required_adjustment_hours': _number(required),
@@ -460,7 +590,7 @@ def _target_adjustment_preview(
             if total_fte > 0 else None
         ),
         'proposals': proposals,
-        'can_preview': applied_total >= required,
+        'can_preview': achievable_applied_total >= required,
         'reason': None,
     }
 
