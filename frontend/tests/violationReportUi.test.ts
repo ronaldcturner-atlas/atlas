@@ -5,6 +5,10 @@ const reportSource = readFileSync(
   new URL('../src/components/ScheduleVersionViolationReport.tsx', import.meta.url),
   'utf8',
 )
+const buildWorkspaceSource = readFileSync(
+  new URL('../src/components/ScheduleBuildWorkspace.tsx', import.meta.url),
+  'utf8',
+)
 const styles = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8')
 
 describe('Optimizer violation report', () => {
@@ -32,5 +36,13 @@ describe('Optimizer violation report', () => {
     expect(reportSource).not.toContain('<td>{violation.contract_name ?? \'-\'}</td>')
     expect(reportSource).not.toContain('<span>Contract: {user.workload_score.contract_name ?? \'No contract\'}</span>')
     expect(styles).toContain('.violation-user-identity{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}')
+  })
+})
+
+describe('Optimizer score freshness notice', () => {
+  it('shows stale stored scores with a high-contrast light-theme warning', () => {
+    expect(buildWorkspaceSource).toContain('Score was stored before later schedule or rule changes.')
+    expect(styles).toContain('.schedule-light-theme .optimizer-score-stale')
+    expect(styles).toContain('background:#fffbeb;color:#92400e;font-size:12px;font-weight:700')
   })
 })

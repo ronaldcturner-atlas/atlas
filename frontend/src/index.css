@@ -1617,6 +1617,7 @@ select option {
 .schedule-light-theme .build-workspace-controls,
 .schedule-light-theme .optimizer-run-selector-panel,
 .schedule-light-theme .optimizer-summary-card{border-color:#dbe2ea;background:#f8fafc;box-shadow:none}
+.schedule-light-theme .optimizer-score-stale{justify-self:stretch;padding:7px 10px;border-color:#f59e0b;border-radius:8px;background:#fffbeb;color:#92400e;font-size:12px;font-weight:700;line-height:1.4}
 .schedule-light-theme .stats-totals,
 .schedule-light-theme .stats-shift-list,
 .schedule-light-theme .group-stats-list,
