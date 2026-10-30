@@ -1074,7 +1074,13 @@ def _weekend_feasibility(
                     for item in eligible if start <= item.date <= end
                     and physician_id not in fixed_weekend[item.id]
                 )
-                bounds = period_bounds[key].setdefault(physician_id, {'minimum': Decimal('0'), 'maximum': None, 'fixed': fixed_count})
+                bounds = period_bounds[key].setdefault(physician_id, {
+                    'minimum': Decimal('0'),
+                    'maximum': None,
+                    'fixed': fixed_count,
+                    'has_minimum': False,
+                    'has_maximum': False,
+                })
                 for side in ('min', 'max'):
                     limit = _decimal_or_none(rule.get(f'{side}_volume'))
                     weight = _configured_positive_penalty(rule, f'{side}_penalty_weight', Decimal('0'))
@@ -1082,6 +1088,7 @@ def _weekend_feasibility(
                         continue
                     checked_rules += 1
                     if side == 'min':
+                        bounds['has_minimum'] = True
                         bounds['minimum'] = max(bounds['minimum'], limit)
                         if Decimal(fixed_count + possible_extra) < limit:
                             conflicts.append({
@@ -1090,6 +1097,7 @@ def _weekend_feasibility(
                                 'explanation': f'{physician} can work at most {fixed_count + possible_extra} eligible weekend shifts in this period; the configured minimum is {limit:g}.',
                             })
                     else:
+                        bounds['has_maximum'] = True
                         bounds['maximum'] = limit if bounds['maximum'] is None else min(bounds['maximum'], limit)
                         if Decimal(fixed_count) > limit:
                             conflicts.append({
@@ -1197,28 +1205,209 @@ def _weekend_feasibility(
                     'explanation': f'{physician} has a fixed Friday night, but no eligible weekend-designated Saturday or Sunday shift can follow it.',
                 })
 
+    constraints_by_physician = defaultdict(list)
     for (period, start, end), bounds_by_physician in period_bounds.items():
+        for physician_id, bounds in bounds_by_physician.items():
+            if not bounds['has_minimum'] and not bounds['has_maximum']:
+                continue
+            constraints_by_physician[physician_id].append({
+                'period_type': period,
+                'start': start,
+                'end': end,
+                **bounds,
+            })
+
+    period_types = {
+        row['period_type']
+        for rows in constraints_by_physician.values()
+        for row in rows
+    }
+
+    def covers_window(windows, target_start, target_end):
+        ordered = sorted(set(windows))
+        if not ordered or ordered[0][0] != target_start or ordered[-1][1] != target_end:
+            return False
+        return all(
+            ordered[index][1] + timedelta(days=1) == ordered[index + 1][0]
+            for index in range(len(ordered) - 1)
+        )
+
+    def remaining_bounds(row):
+        minimum = (
+            max(row['minimum'] - row['fixed'], Decimal('0'))
+            if row['has_minimum'] else Decimal('0')
+        )
+        maximum = (
+            max(row['maximum'] - row['fixed'], Decimal('0'))
+            if row['has_maximum'] and row['maximum'] is not None else None
+        )
+        return minimum, maximum
+
+    def effective_bounds(physician_id, target_start, target_end):
+        constraints = constraints_by_physician.get(physician_id, [])
+        minimum_candidates = []
+        maximum_candidates = []
+        exact = [
+            row for row in constraints
+            if row['start'] == target_start and row['end'] == target_end
+        ]
+        if exact:
+            minimum_candidates.append(max(
+                remaining_bounds(row)[0] for row in exact
+            ))
+            exact_maxima = [
+                remaining_bounds(row)[1] for row in exact
+                if remaining_bounds(row)[1] is not None
+            ]
+            if exact_maxima:
+                maximum_candidates.append(min(exact_maxima))
+        for child_type in period_types:
+            children = [
+                row for row in constraints
+                if row['period_type'] == child_type
+                and target_start <= row['start']
+                and row['end'] <= target_end
+                and not (row['start'] == target_start and row['end'] == target_end)
+            ]
+            child_windows = {(row['start'], row['end']) for row in children}
+            if not covers_window(child_windows, target_start, target_end):
+                continue
+            by_window = defaultdict(list)
+            for row in children:
+                by_window[(row['start'], row['end'])].append(row)
+            minimum_candidates.append(sum(
+                max(remaining_bounds(row)[0] for row in window_rows)
+                for window_rows in by_window.values()
+            ))
+            if all(
+                any(remaining_bounds(row)[1] is not None for row in window_rows)
+                for window_rows in by_window.values()
+            ):
+                maximum_candidates.append(sum(
+                    min(
+                        remaining_bounds(row)[1]
+                        for row in window_rows
+                        if remaining_bounds(row)[1] is not None
+                    )
+                    for window_rows in by_window.values()
+                ))
+        return (
+            max(minimum_candidates, default=Decimal('0')),
+            min(maximum_candidates) if maximum_candidates else None,
+            bool(constraints),
+        )
+
+    volume_periods = []
+    for period, start, end in sorted(period_bounds):
         window = [item for item in weekend_instances if start <= item.date <= end]
         required = sum(item.required_staffing for item in window)
         fixed_count = sum(min(len(fixed_weekend[item.id]), item.required_staffing) for item in window)
         remaining = max(required - fixed_count, 0)
-        minimum_remaining = sum(max(row['minimum'] - row['fixed'], Decimal('0')) for row in bounds_by_physician.values())
+        minimum_remaining = Decimal('0')
+        maximum_remaining = Decimal('0')
+        maximum_unbounded = False
+        overlapping_rule_conflicts = []
+        for contract_assignment in optimizer_rows:
+            minimum, maximum, has_constraints = effective_bounds(
+                contract_assignment.physician_id, start, end,
+            )
+            minimum_remaining += minimum
+            if not has_constraints or maximum is None:
+                maximum_unbounded = True
+            else:
+                maximum_remaining += maximum
+                if minimum > maximum:
+                    overlapping_rule_conflicts.append({
+                        'physician': _physician_display_name(
+                            contract_assignment.physician,
+                        ),
+                        'effective_minimum': _number(minimum),
+                        'effective_maximum': _number(maximum),
+                    })
+        bounded_maximum = None if maximum_unbounded else maximum_remaining
+        status = 'within_range'
+        range_adjustment = None
+        for row in overlapping_rule_conflicts:
+            conflicts.append({
+                'rule': 'Overlapping weekend volume rules',
+                'physician': row['physician'],
+                'period_start': start.isoformat(),
+                'period_end': end.isoformat(),
+                'explanation': (
+                    f"Monthly and Schedule Block rules require at least "
+                    f"{row['effective_minimum']:g} weekend assignments but allow "
+                    f"at most {row['effective_maximum']:g} in this period."
+                ),
+            })
+        if overlapping_rule_conflicts:
+            status = 'range_conflict'
         if minimum_remaining > remaining:
+            status = 'minimum_excess'
+            excess = minimum_remaining - Decimal(remaining)
+            proposed_maximum = (
+                max(bounded_maximum - excess, Decimal(remaining))
+                if bounded_maximum is not None else None
+            )
+            range_adjustment = {
+                'direction': 'lower_range',
+                'required_change': _number(excess),
+                'current_minimum': _number(minimum_remaining),
+                'current_maximum': _number(bounded_maximum),
+                'proposed_minimum': _number(Decimal(remaining)),
+                'proposed_maximum': _number(proposed_maximum),
+                'explanation': (
+                    f'Lower aggregate minimum weekend capacity by at least '
+                    f'{excess:g}. If the intended range width should remain '
+                    'unchanged, lower the corresponding maximums across the '
+                    'applicable Contract/FTE groups as well.'
+                ),
+            }
             conflicts.append({
                 'rule': 'Combined weekend minimums', 'physician': None,
                 'period_start': start.isoformat(), 'period_end': end.isoformat(),
                 'explanation': f'{minimum_remaining:g} additional weekend assignments are needed for configured minimums, but only {remaining} slots remain.',
             })
-        if len(bounds_by_physician) == len(optimizer_rows) and all(
-            row['maximum'] is not None for row in bounds_by_physician.values()
-        ):
-            maximum_remaining = sum(max(row['maximum'] - row['fixed'], Decimal('0')) for row in bounds_by_physician.values())
-            if Decimal(remaining) > maximum_remaining:
-                conflicts.append({
-                    'rule': 'Combined weekend maximums', 'physician': None,
-                    'period_start': start.isoformat(), 'period_end': end.isoformat(),
-                    'explanation': f'{remaining} weekend slots remain, but configured maximums allow only {maximum_remaining:g} more assignments.',
-                })
+        elif bounded_maximum is not None and Decimal(remaining) > bounded_maximum:
+            status = 'maximum_shortfall'
+            shortfall = Decimal(remaining) - bounded_maximum
+            range_adjustment = {
+                'direction': 'raise_range',
+                'required_change': _number(shortfall),
+                'current_minimum': _number(minimum_remaining),
+                'current_maximum': _number(bounded_maximum),
+                'proposed_minimum': _number(minimum_remaining + shortfall),
+                'proposed_maximum': _number(bounded_maximum + shortfall),
+                'explanation': (
+                    f'Raise aggregate maximum weekend capacity by at least '
+                    f'{shortfall:g}. To preserve the intended distribution '
+                    'range, raise the corresponding minimums by the same '
+                    'aggregate amount across the applicable Contract/FTE groups.'
+                ),
+            }
+            conflicts.append({
+                'rule': 'Combined weekend maximums', 'physician': None,
+                'period_start': start.isoformat(), 'period_end': end.isoformat(),
+                'explanation': (
+                    f'{remaining} weekend assignments remain, but configured '
+                    f'maximums allow only {bounded_maximum:g}. Increase maximum '
+                    f'capacity by at least {shortfall:g}; raise the corresponding '
+                    'minimums as well if the current distribution range should '
+                    'remain unchanged.'
+                ),
+            })
+        volume_periods.append({
+            'period_type': period,
+            'period_start': start.isoformat(),
+            'period_end': end.isoformat(),
+            'required_weekend_assignments': required,
+            'fixed_weekend_assignments': fixed_count,
+            'remaining_weekend_assignments': remaining,
+            'remaining_minimum_weekend_assignments': _number(minimum_remaining),
+            'remaining_maximum_weekend_assignments': _number(bounded_maximum),
+            'status': status,
+            'range_adjustment': range_adjustment,
+            'overlapping_rule_conflicts': overlapping_rule_conflicts,
+        })
 
     return {
         'status': 'conflict_proven' if conflicts else 'no_conflict_found',
@@ -1229,6 +1418,7 @@ def _weekend_feasibility(
         ),
         'checked_rule_count': checked_rules,
         'conflicts': conflicts,
+        'volume_periods': volume_periods,
         'interpretation': (
             f'{len(conflicts)} unavoidable weekend-rule conflict(s) found.' if conflicts
             else 'No unavoidable conflict found by the weekend capacity and locked-streak checks.'
@@ -1236,8 +1426,10 @@ def _weekend_feasibility(
         'scope_note': (
             'Uses Shift Builder weekend designations and only positively weighted contract rules. '
             'Locked assignments and manual-only Shift On requests count as fixed; manual-only users add no flexible capacity. '
-            'A clear result does not prove a penalty-free schedule: rest, overlap, requests, and interactions '
-            'between rules require the full optimizer.'
+            'Monthly and Schedule Block volume ranges are evaluated together. Capacity recommendations '
+            'preserve the configured aggregate minimum-to-maximum width across applicable Contract/FTE groups. '
+            'A clear result does not prove a penalty-free schedule: consecutive-weekend, rest, overlap, request, '
+            'and other assignment interactions remain optimizer concerns.'
         ),
     }
 

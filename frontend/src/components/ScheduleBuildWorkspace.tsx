@@ -406,6 +406,31 @@ type BuildContext = {
         period_end: string
         explanation: string
       }>
+      volume_periods: Array<{
+        period_type: 'MONTH' | 'SCHEDULE_BLOCK'
+        period_start: string
+        period_end: string
+        required_weekend_assignments: number
+        fixed_weekend_assignments: number
+        remaining_weekend_assignments: number
+        remaining_minimum_weekend_assignments: number
+        remaining_maximum_weekend_assignments: number | null
+        status: 'within_range' | 'minimum_excess' | 'maximum_shortfall' | 'range_conflict'
+        range_adjustment: null | {
+          direction: 'raise_range' | 'lower_range'
+          required_change: number
+          current_minimum: number
+          current_maximum: number | null
+          proposed_minimum: number
+          proposed_maximum: number | null
+          explanation: string
+        }
+        overlapping_rule_conflicts: Array<{
+          physician: string
+          effective_minimum: number
+          effective_maximum: number
+        }>
+      }>
       interpretation: string
       scope_note: string
     }
@@ -2793,6 +2818,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
                   <div><dt>Weekend slots</dt><dd>{weekendFeasibility?.weekend_shift_slots ?? 0}</dd></div>
                   <div><dt>Fixed assignments</dt><dd>{weekendFeasibility?.fixed_weekend_shifts ?? 0}</dd></div>
                   <div><dt>Configured rules checked</dt><dd>{weekendFeasibility?.checked_rule_count ?? 0}</dd></div>
+                  <div><dt>Volume periods checked</dt><dd>{weekendFeasibility?.volume_periods.length ?? 0}</dd></div>
                 </dl>
                 <p>{weekendFeasibility?.interpretation}</p>
                 <small>{weekendFeasibility?.scope_note}</small>
@@ -3005,6 +3031,25 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
             <div><dt>Fixed weekend assignments</dt><dd>{weekendFeasibility?.fixed_weekend_shifts ?? 0}</dd></div>
             <div><dt>Configured rules checked</dt><dd>{weekendFeasibility?.checked_rule_count ?? 0}</dd></div>
           </dl>
+          {weekendFeasibility?.volume_periods.some((period) => period.status !== 'within_range') ? (
+            <div className="weekend-feasibility-conflicts">
+              {weekendFeasibility.volume_periods
+                .filter((period) => period.status !== 'within_range')
+                .map((period) => (
+                  <article key={`weekend-volume-${period.period_type}-${period.period_start}`}>
+                    <strong>{nightPeriodLabel(period.period_type, period.period_start, period.period_end)} volume range</strong>
+                    <span>{formatDate(period.period_start)}–{formatDate(period.period_end)}</span>
+                    <p>
+                      {period.remaining_weekend_assignments} remaining assignment(s) must fit inside the configured aggregate range of{' '}
+                      {period.remaining_minimum_weekend_assignments}–{period.remaining_maximum_weekend_assignments === null ? 'unlimited' : period.remaining_maximum_weekend_assignments}.
+                    </p>
+                    {period.range_adjustment && (
+                      <p><strong>Recommended range adjustment:</strong> {period.range_adjustment.explanation}</p>
+                    )}
+                  </article>
+                ))}
+            </div>
+          ) : null}
           {weekendFeasibility?.conflicts.length ? (
             <div className="weekend-feasibility-conflicts">
               {weekendFeasibility.conflicts.map((conflict, index) => (

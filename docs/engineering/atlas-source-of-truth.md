@@ -384,6 +384,8 @@ Penalty counting follows the rule's meaning. Volume and quota rules charge once 
 
 Weekend rules and weekend-request counting use only the explicit `weekend_days` designation on each Shift Template and the calendar weekday on which that Shift begins. Atlas does not infer that every shift on Friday, Saturday, Sunday, or Monday is a weekend shift. A designated shift remains a weekend shift for its entire duration even when it ends on another day; an undesignated Monday-midnight shift is not treated as Sunday merely because users may describe it colloquially that way.
 
+The Schedule Block weekend-feasibility screen is an aggregate volume-capacity check, not a promise that the optimizer can eliminate every weekend-related penalty. It evaluates effective Month and Schedule Block minimum/maximum volume rules together, including user overrides and locked assignments. When required weekend coverage exceeds the aggregate configured maximum, Atlas recommends enough additional maximum capacity to cover the shortfall and also recommends moving the corresponding aggregate minimum by the same amount when the intended minimum-to-maximum distribution band should be preserved across the applicable Contract/FTE groups. The inverse paired guidance applies when aggregate minimums exceed available weekend assignments. Consecutive-weekend rules, consecutive-weekend-shift rules, rest, requests, and other assignment interactions remain optimizer concerns and are outside this initial volume screen.
+
 ### Assignment and lifecycle rules
 
 A physician can have at most one default Contract per Domain. Assigning that physician to another Contract in the same Domain replaces the previous default assignment.

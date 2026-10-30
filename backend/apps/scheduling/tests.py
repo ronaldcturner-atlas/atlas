@@ -3575,6 +3575,132 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(report['status'], 'conflict_proven')
         self.assertTrue(any(row['rule'] == 'Combined weekend minimums' for row in report['conflicts']))
 
+    def test_weekend_feasibility_pairs_minimum_with_required_maximum_increase(self):
+        physicians = [
+            self._create_assignment_physician(
+                f'weekend-range-{index}@example.com',
+                f'Weekend Range {index}',
+                facilities=[self.facility],
+            )
+            for index in range(4)
+        ]
+        for physician in physicians:
+            contract = ContractUserAssignment.objects.get(
+                physician=physician,
+            ).contract
+            contract.weekend_settings = {
+                'period_rules': [{
+                    'period_type': 'MONTH',
+                    'min_volume': 2,
+                    'max_volume': 3,
+                    'min_penalty_weight': 5000,
+                    'max_penalty_weight': 5000,
+                }],
+            }
+            contract.save(update_fields=['weekend_settings'])
+        self.day_template.weekend_days = ['Monday']
+        self.day_template.save(update_fields=['weekend_days'])
+        version = self._create_build_version(
+            date(2026, 7, 1), date(2026, 7, 31),
+        )
+        for target_date in (
+            date(2026, 7, 6), date(2026, 7, 13),
+            date(2026, 7, 20), date(2026, 7, 27),
+        ):
+            instance = self._create_shift_instance(
+                version, self.day_template, target_date,
+            )
+            instance.required_staffing = 4
+            instance.save(update_fields=['required_staffing'])
+
+        report = self.client.get(
+            f'/api/schedule-blocks/{self.block.id}/build/?version_id={version.id}',
+        ).json()['workload_feasibility']['weekend_feasibility']
+
+        month = next(
+            row for row in report['volume_periods']
+            if row['period_type'] == 'MONTH'
+        )
+        self.assertEqual(month['status'], 'maximum_shortfall')
+        self.assertEqual(month['remaining_weekend_assignments'], 16)
+        self.assertEqual(month['remaining_minimum_weekend_assignments'], 8)
+        self.assertEqual(month['remaining_maximum_weekend_assignments'], 12)
+        self.assertEqual(month['range_adjustment']['required_change'], 4)
+        self.assertEqual(month['range_adjustment']['proposed_minimum'], 12)
+        self.assertEqual(month['range_adjustment']['proposed_maximum'], 16)
+        self.assertIn(
+            'raise the corresponding minimums',
+            month['range_adjustment']['explanation'],
+        )
+
+    def test_weekend_feasibility_combines_month_and_block_volume_ranges(self):
+        physicians = [
+            self._create_assignment_physician(
+                f'weekend-hierarchy-{index}@example.com',
+                f'Weekend Hierarchy {index}',
+                facilities=[self.facility],
+            )
+            for index in range(4)
+        ]
+        for physician in physicians:
+            contract = ContractUserAssignment.objects.get(
+                physician=physician,
+            ).contract
+            contract.weekend_settings = {
+                'period_rules': [
+                    {
+                        'period_type': 'MONTH',
+                        'min_volume': 1,
+                        'max_volume': 3,
+                        'min_penalty_weight': 5000,
+                        'max_penalty_weight': 5000,
+                    },
+                    {
+                        'period_type': 'SCHEDULE_BLOCK',
+                        'min_volume': 6,
+                        'max_volume': 6,
+                        'min_penalty_weight': 5000,
+                        'max_penalty_weight': 5000,
+                    },
+                ],
+            }
+            contract.save(update_fields=['weekend_settings'])
+        self.day_template.weekend_days = ['Monday']
+        self.day_template.save(update_fields=['weekend_days'])
+        version = self._create_build_version(
+            date(2026, 7, 1), date(2026, 9, 30),
+        )
+        for target_date in (
+            date(2026, 7, 6), date(2026, 7, 13),
+            date(2026, 8, 3), date(2026, 8, 10),
+            date(2026, 9, 7), date(2026, 9, 14),
+        ):
+            instance = self._create_shift_instance(
+                version, self.day_template, target_date,
+            )
+            instance.required_staffing = 4
+            instance.save(update_fields=['required_staffing'])
+
+        report = self.client.get(
+            f'/api/schedule-blocks/{self.block.id}/build/?version_id={version.id}',
+        ).json()['workload_feasibility']['weekend_feasibility']
+
+        months = [
+            row for row in report['volume_periods']
+            if row['period_type'] == 'MONTH'
+        ]
+        block = next(
+            row for row in report['volume_periods']
+            if row['period_type'] == 'SCHEDULE_BLOCK'
+        )
+        self.assertEqual(len(months), 3)
+        self.assertTrue(all(row['status'] == 'within_range' for row in months))
+        self.assertEqual(block['status'], 'within_range')
+        self.assertEqual(block['remaining_weekend_assignments'], 24)
+        self.assertEqual(block['remaining_minimum_weekend_assignments'], 24)
+        self.assertEqual(block['remaining_maximum_weekend_assignments'], 24)
+        self.assertEqual(report['status'], 'no_conflict_found')
+
     def test_optimizer_preflight_blocks_locked_assignment_request_overstaffing(self):
         locked_physician = self._create_assignment_physician(
             'locked-preflight@example.com', 'Locked Preflight', facilities=[self.facility],
