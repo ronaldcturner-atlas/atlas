@@ -106,6 +106,53 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
             for row in preview['proposals']
         ))
 
+    def test_adjustment_rebalances_shared_contract_baseline_after_membership_change(self):
+        current_values = (
+            (147, 142, 152),
+            (147, 142, 152),
+            (120, 115, 125),
+            (120, 115, 125),
+        )
+        physician_rows = [
+            {
+                'physician_id': index,
+                'physician': f'Physician {index}',
+                'fte': 1.0,
+                'current_target_hours': target,
+                'effective_min_hours': minimum,
+                'effective_max_hours': maximum,
+                '_adjustment_cohort_key': (1, Decimal('120'), Decimal('115'), Decimal('125')),
+                '_adjustment_baseline_minimum_hours': 115.0,
+                '_adjustment_baseline_maximum_hours': 125.0,
+            }
+            for index, (target, minimum, maximum) in enumerate(
+                current_values, start=1,
+            )
+        ]
+
+        preview = _target_adjustment_preview(
+            'maximum_infeasible',
+            physician_rows,
+            Decimal('640'),
+            Decimal('0'),
+            Decimal('554'),
+            Decimal('4'),
+        )
+
+        self.assertTrue(preview['can_preview'])
+        self.assertEqual(
+            {row['proposed_target_hours'] for row in preview['proposals']},
+            {155.0},
+        )
+        self.assertEqual(
+            {row['proposed_minimum_hours'] for row in preview['proposals']},
+            {150.0},
+        )
+        self.assertEqual(
+            {row['proposed_maximum_hours'] for row in preview['proposals']},
+            {160.0},
+        )
+
     def setUp(self):
         self.domain = Domain.objects.create(name='Physician', active=True)
         self.facility = Facility.objects.create(name='Hours Hospital', short_name='Hours')

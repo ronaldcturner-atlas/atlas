@@ -2905,9 +2905,9 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
               {context.workload_feasibility.fte_adjustment_preview.can_preview && (
                 <div>
                   <p>
-                    {context.workload_feasibility.fte_adjustment_preview.direction === 'decrease_minimum' ? 'Reduce' : 'Increase'}{' '}
-                    Block Target Hours by approximately{' '}
-                    <strong>{context.workload_feasibility.fte_adjustment_preview.adjustment_hours_per_fte?.toFixed(0)} hours per FTE</strong>.
+                    The Block Hours ranges require at least{' '}
+                    <strong>{context.workload_feasibility.fte_adjustment_preview.required_adjustment_hours.toFixed(0)} aggregate hours</strong>{' '}
+                    of {context.workload_feasibility.fte_adjustment_preview.direction === 'decrease_minimum' ? 'reduction' : 'additional capacity'}.
                   </p>
                   <Link
                     className="primary-action workload-review-link"
@@ -2915,7 +2915,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
                   >
                     Review in Block Hours
                   </Link>
-                  <small>Nothing changes until the scheduler reviews and saves the proposed Block Target Hours.</small>
+                  <small>Nothing changes until the scheduler reviews the cohort-balanced values and saves the proposed Block Target Hours.</small>
                 </div>
               )}
             </div>

@@ -287,8 +287,7 @@ export default function ScheduleBlockUsersView({ blockId, onBack, backLabel = 'B
   const saveRows = async () => {
     setBusy(true); setError('')
     try {
-      const returnToBuildWorkspace = workloadRecommendationStaged
-        && new URLSearchParams(location.search).has('workload_version_id')
+      const returnToBuildWorkspace = new URLSearchParams(location.search).has('workload_version_id')
       const payload = rows.map((row) => Object.fromEntries([
         ['physician_id', row.physician_id],
         ...numericKeys.map((key) => [key, row[key] ?? '']),
@@ -384,8 +383,8 @@ export default function ScheduleBlockUsersView({ blockId, onBack, backLabel = 'B
           <div>
             <strong>Workload feasibility recommendation</strong>
             <span>
-              {workloadRecommendation.direction === 'decrease_minimum' ? 'Lower' : 'Raise'} Block Target Hours proportionally by{' '}
-              {workloadRecommendation.required_adjustment_hours.toFixed(1)} aggregate hours. Existing hour-range widths are preserved.
+              {workloadRecommendation.direction === 'decrease_minimum' ? 'Lower' : 'Raise'} Block Target Hours by at least{' '}
+              {workloadRecommendation.required_adjustment_hours.toFixed(1)} aggregate hours. Users sharing the same original Contract target and range receive the same final suggested values; existing hour-range widths are preserved.
             </span>
           </div>
           <button

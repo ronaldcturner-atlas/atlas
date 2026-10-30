@@ -509,6 +509,73 @@ def _target_adjustment_preview(
                     current - proposed_bound, Decimal('0'),
                 )
 
+    # A prior Atlas recommendation may already have moved some members of a
+    # Contract cohort while newly added members still have the original
+    # Contract values. Reapplying the aggregate correction from those mixed
+    # current targets compounds the historical allocation and presents
+    # different final values to users who share one original workload range.
+    # Normalize each explicitly identified cohort back to its common baseline,
+    # then move the whole cohort far enough to preserve the usable capacity
+    # produced by the ordinary proportional allocation above. Intentionally
+    # different baselines and partial-block users do not share a cohort key.
+    if hour_granularity is not None:
+        adjustment_cohorts = defaultdict(list)
+        for row in candidates:
+            cohort_key = row.get('_adjustment_cohort_key')
+            if cohort_key is not None:
+                adjustment_cohorts[cohort_key].append(row)
+        for cohort_rows in adjustment_cohorts.values():
+            if len(cohort_rows) < 2:
+                continue
+            if direction == 'increase_maximum':
+                desired_capacity = sum(
+                    _floor_to_granularity(
+                        Decimal(str(row[current_key]))
+                        + whole_adjustments[row['physician_id']],
+                        hour_granularity,
+                    )
+                    for row in cohort_rows
+                )
+                proposed_bound = Decimal(str(
+                    cohort_rows[0]['_adjustment_baseline_maximum_hours']
+                ))
+                while (
+                    _floor_to_granularity(proposed_bound, hour_granularity)
+                    * len(cohort_rows)
+                    < desired_capacity
+                ):
+                    proposed_bound += Decimal('1')
+                for row in cohort_rows:
+                    whole_adjustments[row['physician_id']] = (
+                        proposed_bound - Decimal(str(row[current_key]))
+                    )
+            else:
+                desired_capacity = sum(
+                    _ceil_to_granularity(
+                        max(
+                            Decimal(str(row[current_key]))
+                            - whole_adjustments[row['physician_id']],
+                            Decimal('0'),
+                        ),
+                        hour_granularity,
+                    )
+                    for row in cohort_rows
+                )
+                proposed_bound = Decimal(str(
+                    cohort_rows[0]['_adjustment_baseline_minimum_hours']
+                ))
+                while (
+                    proposed_bound > Decimal('0')
+                    and _ceil_to_granularity(proposed_bound, hour_granularity)
+                    * len(cohort_rows)
+                    > desired_capacity
+                ):
+                    proposed_bound -= Decimal('1')
+                for row in cohort_rows:
+                    whole_adjustments[row['physician_id']] = (
+                        Decimal(str(row[current_key])) - proposed_bound
+                    )
+
     total_fte = sum((Decimal(str(row.get('fte') or 0)) for row in candidates), Decimal('0'))
 
     proposals = []
@@ -1734,6 +1801,11 @@ def build_workload_feasibility(
         physician = contract_assignment.physician
         contract = contract_assignment.contract
         target = _version_contract_target(version, physician.id, contract, default_hours, default_shifts)
+        block_plan = (
+            (version.schedule_block.user_planning_settings or {}).get(
+                str(physician.id), {},
+            )
+        )
         rule_rows = []
         physician_min = Decimal('0')
         physician_max = Decimal('0')
@@ -1801,18 +1873,47 @@ def build_workload_feasibility(
             (Decimal(str(row['workload_score_contribution'])) for row in rule_rows),
             Decimal('0'),
         ) if detailed_run else None
+        current_target_hours = Decimal(str(
+            target.get('block_target_hours')
+            if target.get('block_target_hours') is not None
+            else (
+                (physician_min + physician_max) / Decimal('2')
+                if physician_max is not None else physician_min
+            )
+        ))
+        adjustment_base = (
+            block_plan.get('workload_adjustment_base_values') or {}
+            if block_plan.get('workload_adjusted')
+            and not block_plan.get('temporary_contract_source')
+            and not block_plan.get('unavailable_dates')
+            else {}
+        )
+        baseline_target = _decimal_or_none(
+            adjustment_base.get('target_hours'),
+        ) or current_target_hours
+        baseline_minimum = _decimal_or_none(
+            adjustment_base.get('minimum_hours'),
+        )
+        if baseline_minimum is None:
+            baseline_minimum = physician_min
+        baseline_maximum = _decimal_or_none(
+            adjustment_base.get('maximum_hours'),
+        )
+        if baseline_maximum is None:
+            baseline_maximum = physician_max
+        adjustment_cohort_key = None
+        if baseline_maximum is not None and rule_rows:
+            adjustment_cohort_key = (
+                contract.id,
+                baseline_target,
+                baseline_minimum,
+                baseline_maximum,
+            )
         physician_row = {
             'physician_id': physician.id,
             'physician': name,
             'fte': _number(physician.fte),
-            'current_target_hours': _number(
-                target.get('block_target_hours')
-                if target.get('block_target_hours') is not None
-                else (
-                    (physician_min + physician_max) / Decimal('2')
-                    if physician_max is not None else physician_min
-                )
-            ),
+            'current_target_hours': _number(current_target_hours),
             'contract': contract.name,
             'workload_rule_periods': rule_rows,
             'effective_min_hours': _number(physician_min) if rule_rows else None,
@@ -1839,6 +1940,9 @@ def build_workload_feasibility(
             'workload_hour_adjustment': _workload_adjustment_context(
                 instances, target,
             ),
+            '_adjustment_cohort_key': adjustment_cohort_key,
+            '_adjustment_baseline_minimum_hours': _number(baseline_minimum),
+            '_adjustment_baseline_maximum_hours': _number(baseline_maximum),
         }
         deficit_total = Decimal(str(physician_row['deficit_hours'] or 0))
         if detailed_run is not None and deficit_total > 0:
@@ -1911,6 +2015,10 @@ def build_workload_feasibility(
         achievable_total_max,
         hour_granularity,
     )
+    for row in physician_rows:
+        row.pop('_adjustment_cohort_key', None)
+        row.pop('_adjustment_baseline_minimum_hours', None)
+        row.pop('_adjustment_baseline_maximum_hours', None)
     night_feasibility = _night_feasibility(
         version, instances, contract_assignments, optimizer_run,
         manual_only_fixed_coverage,
