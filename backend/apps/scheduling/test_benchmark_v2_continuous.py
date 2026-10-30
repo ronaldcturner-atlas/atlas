@@ -801,6 +801,83 @@ class V2ContinuousCommandTests(SimpleTestCase):
             result['generation_details'][0]['productive'], False,
         )
 
+    def test_dynamic_portfolio_drops_family_zeroed_in_new_best(self):
+        from apps.scheduling.optimizer_revisions import (
+            DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISION,
+        )
+
+        results = [
+            self._kernel_result('initial', self._transition(0), 100.0),
+            self._kernel_result('new-best', None, 90.0),
+            self._kernel_result('soft', None, 90.0),
+            self._kernel_result('deep-weekend', None, 90.0),
+        ]
+        results[0]['authoritative_current_breakdown'] = {
+            'workload_score': 50.0,
+            'weekend_score': 50.0,
+        }
+        results[0]['structural_reconstruction_attempt'] = {
+            'selected_family': 'workload',
+            'available_families': ['workload', 'weekend'],
+        }
+        results[1]['authoritative_current_breakdown'] = {
+            'workload_score': 0.0,
+            'weekend_score': 90.0,
+        }
+        results[2]['authoritative_current_breakdown'] = {
+            'weekend_score': 90.0,
+        }
+        results[3]['authoritative_current_breakdown'] = {
+            'weekend_score': 90.0,
+        }
+        results[3]['structural_reconstruction_attempt'] = {
+            'selected_family': 'weekend',
+            'available_families': ['weekend'],
+        }
+
+        def fake_kernel(_name, **kwargs):
+            kwargs['stdout'].write(json.dumps(results.pop(0)))
+
+        command = Command()
+        command.stdout = io.StringIO()
+        with patch(
+            'apps.scheduling.management.commands.'
+            'benchmark_v2_continuous.call_command',
+            side_effect=fake_kernel,
+        ):
+            command.handle(
+                run_number=105, run_id=None, target_evaluations=100,
+                max_transitions=3, max_runtime_seconds=None,
+                minimum_rate=0, stress_contract_count=0,
+                validate_sample=0, checkpoint_interval=1,
+                initial_swap=[], as_json=True, stop_requested=None,
+                progress_callback=None, starting_score=100,
+                distribution_focus=False, soft_restart_moves=1,
+                deep_restart_moves=1,
+                soft_restart_maximum_penalty=5000,
+                deep_restart_maximum_penalty=10000,
+                optimizer_revision=(
+                    DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISION
+                ),
+            )
+
+        result = json.loads(command.stdout.getvalue())
+        self.assertEqual(
+            result['generation_available_focus_families'],
+            ['weekend', 'workload'],
+        )
+        self.assertEqual(
+            result['generation_attempted_focus_families'],
+            ['weekend', 'workload'],
+        )
+        self.assertEqual(
+            result['generation_current_positive_focus_families'],
+            ['weekend'],
+        )
+        self.assertEqual(result['generation_reactivated_focus_families'], [])
+        self.assertEqual(result['predicted_final_score'], 90.0)
+        self.assertEqual(results, [])
+
     def test_first_deep_move_requests_and_applies_structural_reconstruction(self):
         results = [
             self._kernel_result('initial', None),

@@ -21,6 +21,12 @@ from apps.scheduling.management.commands.benchmark_v2_swap_kernel import (
     _structural_focus_family,
     _should_attempt_temporal_plateau_escalation,
 )
+from apps.scheduling.management.commands.benchmark_v2_continuous import (
+    _generation_structural_exclusions,
+    _outstanding_generation_structural_families,
+    _positive_structural_families,
+    _refresh_dynamic_structural_portfolio,
+)
 from apps.scheduling.optimizer_v2 import (
     V2AssignmentRowCache,
     V2CandidateSelection,
@@ -53,6 +59,8 @@ from apps.scheduling.optimizer_revisions import (
     BLOCK_AVAILABILITY_CANDIDATE_SCORING_V2_REVISIONS,
     CIRCADIAN_CANDIDATE_SCORING_V2_REVISIONS,
     CIRCADIAN_V2_REVISION,
+    DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISION,
+    DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISIONS,
     MULTISTART_CIRCADIAN_V2_REVISION,
     MULTISTART_FRESH_FILL_V2_REVISION,
     MULTISTART_FRESH_FILL_V2_REVISIONS,
@@ -65,6 +73,7 @@ from apps.scheduling.optimizer_revisions import (
     WEEKEND_EXCHANGE_V2_REVISION,
     WEEKEND_SPREAD_PRIORITY_V2_REVISION,
     WEEKEND_SPREAD_PRIORITY_V2_REVISIONS,
+    ZERO_SCORE_STOP_V2_REVISIONS,
     configuration_digest,
     require_supported_v2_revision,
 )
@@ -152,6 +161,129 @@ class OptimizerRevisionTests(SimpleTestCase):
             TEMPORAL_RECONSTRUCTION_SCORING_V2_REVISIONS,
         )
         self.assertIn(revision, WEEKEND_SPREAD_PRIORITY_V2_REVISIONS)
+
+    def test_dynamic_structural_portfolio_revision_inherits_checkpoint(self):
+        revision = DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISION
+
+        self.assertEqual(require_supported_v2_revision(revision), revision)
+        self.assertIn(revision, MULTISTART_FRESH_FILL_V2_REVISIONS)
+        self.assertIn(revision, CIRCADIAN_CANDIDATE_SCORING_V2_REVISIONS)
+        self.assertIn(
+            revision,
+            BLOCK_AVAILABILITY_CANDIDATE_SCORING_V2_REVISIONS,
+        )
+        self.assertIn(
+            revision,
+            TEMPORAL_RECONSTRUCTION_SCORING_V2_REVISIONS,
+        )
+        self.assertIn(revision, WEEKEND_SPREAD_PRIORITY_V2_REVISIONS)
+        self.assertIn(revision, ZERO_SCORE_STOP_V2_REVISIONS)
+        self.assertIn(revision, DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISIONS)
+        self.assertNotIn(revision, BALANCED_WEEKEND_EXCHANGE_V2_REVISIONS)
+        self.assertNotIn(revision, TEMPORAL_PLATEAU_ESCALATION_V2_REVISIONS)
+
+    def test_positive_structural_families_use_authoritative_components(self):
+        self.assertEqual(
+            _positive_structural_families({
+                'workload_score': 0,
+                'request_score': 100,
+                'same_shift_score': 0,
+                'shift_rule_score': 200,
+                'night_score': 0,
+                'weekend_score': 300,
+                'circadian_score': 0,
+                'consecutive_days_score': 400,
+                'rest_score': 500,
+            }),
+            {'request', 'shift_rule', 'weekend', 'consecutive'},
+        )
+
+    def test_dynamic_portfolio_retires_zeroed_families(self):
+        positive, reactivated, initialized = (
+            _refresh_dynamic_structural_portfolio(
+                optimizer_revision=DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISION,
+                current_positive_families={'workload', 'night', 'weekend'},
+                reactivated_families=set(),
+                authoritative_breakdown={
+                    'workload_score': 0,
+                    'night_score': 0,
+                    'weekend_score': 20000,
+                },
+                new_global_best=True,
+                initialized=True,
+            )
+        )
+
+        self.assertEqual(positive, {'weekend'})
+        self.assertEqual(reactivated, set())
+        self.assertTrue(initialized)
+
+    def test_dynamic_portfolio_reactivates_family_in_later_best(self):
+        positive, reactivated, _initialized = (
+            _refresh_dynamic_structural_portfolio(
+                optimizer_revision=DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISION,
+                current_positive_families={'weekend'},
+                reactivated_families=set(),
+                authoritative_breakdown={
+                    'workload_score': 1000,
+                    'weekend_score': 18000,
+                },
+                new_global_best=True,
+                initialized=True,
+            )
+        )
+
+        self.assertEqual(positive, {'workload', 'weekend'})
+        self.assertEqual(reactivated, {'workload'})
+
+    def test_dynamic_portfolio_ignores_transient_diversification_score(self):
+        positive, reactivated, _initialized = (
+            _refresh_dynamic_structural_portfolio(
+                optimizer_revision=DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISION,
+                current_positive_families={'weekend'},
+                reactivated_families=set(),
+                authoritative_breakdown={
+                    'workload_score': 5000,
+                    'weekend_score': 20000,
+                },
+                new_global_best=False,
+                initialized=True,
+            )
+        )
+
+        self.assertEqual(positive, {'weekend'})
+        self.assertEqual(reactivated, set())
+
+    def test_dynamic_exhaustion_ignores_stale_zeroed_family(self):
+        outstanding = _outstanding_generation_structural_families(
+            optimizer_revision=DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISION,
+            available_families={'workload', 'night', 'weekend'},
+            attempted_families={'weekend'},
+            current_positive_families={'weekend'},
+            reactivated_families=set(),
+        )
+
+        self.assertEqual(outstanding, set())
+
+    def test_existing_revision_retains_cumulative_portfolio_behavior(self):
+        outstanding = _outstanding_generation_structural_families(
+            optimizer_revision=WEEKEND_SPREAD_PRIORITY_V2_REVISION,
+            available_families={'workload', 'weekend'},
+            attempted_families={'weekend'},
+            current_positive_families={'weekend'},
+            reactivated_families=set(),
+        )
+
+        self.assertEqual(outstanding, {'workload'})
+
+    def test_reactivated_family_is_removed_from_structural_exclusions(self):
+        exclusions = _generation_structural_exclusions(
+            optimizer_revision=DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISION,
+            attempted_families={'workload', 'weekend'},
+            reactivated_families={'workload'},
+        )
+
+        self.assertEqual(exclusions, {'weekend'})
 
     def test_temporal_candidate_revision_is_supported(self):
         self.assertEqual(
@@ -491,6 +623,10 @@ class V2FinalScoreGuardTests(SimpleTestCase):
         compact = _compact_search_summary({
             'predicted_final_score': 701,
             'score_checkpoint_interval': 20,
+            'generation_attempted_focus_families': ['weekend'],
+            'generation_available_focus_families': ['request', 'weekend'],
+            'generation_current_positive_focus_families': ['weekend'],
+            'generation_reactivated_focus_families': [],
             'score_checkpoints': checkpoints,
             'best_authoritative_checkpoint': {
                 'accepted_transitions': 299,
@@ -512,6 +648,18 @@ class V2FinalScoreGuardTests(SimpleTestCase):
             'schedule_fingerprint': 'verified-best',
             'operation_count': 299,
         })
+        self.assertEqual(
+            compact['generation_attempted_focus_families'], ['weekend'],
+        )
+        self.assertEqual(
+            compact['generation_available_focus_families'],
+            ['request', 'weekend'],
+        )
+        self.assertEqual(
+            compact['generation_current_positive_focus_families'],
+            ['weekend'],
+        )
+        self.assertEqual(compact['generation_reactivated_focus_families'], [])
         self.assertNotIn('neighborhoods', compact)
 
     def test_completed_summary_retains_bounded_production_telemetry(self):

@@ -221,6 +221,10 @@ def _compact_search_summary(search_result):
         'aggregate_kernel_schedules_per_second', 'restart_count',
         'search_generation', 'consecutive_unproductive_generations',
         'consecutive_exhausted_pipeline_epochs', 'distribution_focus',
+        'generation_attempted_focus_families',
+        'generation_available_focus_families',
+        'generation_current_positive_focus_families',
+        'generation_reactivated_focus_families',
         'production_telemetry',
     )
     compact = {

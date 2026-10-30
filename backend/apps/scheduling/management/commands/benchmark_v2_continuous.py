@@ -11,10 +11,86 @@ from apps.scheduling.optimizer import (
 )
 from apps.scheduling.optimizer_telemetry import ProductionOptimizerTelemetry
 from apps.scheduling.optimizer_revisions import (
+    DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISIONS,
     STABLE_V2_REVISION,
     ZERO_SCORE_STOP_V2_REVISIONS,
     require_supported_v2_revision,
 )
+
+
+STRUCTURAL_FAMILY_SCORE_COMPONENT = {
+    'workload': 'workload_score',
+    'request': 'request_score',
+    'same_shift': 'same_shift_score',
+    'shift_rule': 'shift_rule_score',
+    'night': 'night_score',
+    'weekend': 'weekend_score',
+    'circadian': 'circadian_score',
+    'consecutive': 'consecutive_days_score',
+}
+
+
+def _positive_structural_families(score_breakdown):
+    """Return repairable families still positive in one verified schedule."""
+    breakdown = score_breakdown or {}
+    return {
+        family
+        for family, component in STRUCTURAL_FAMILY_SCORE_COMPONENT.items()
+        if float(breakdown.get(component, 0.0) or 0.0) > 0.0001
+    }
+
+
+def _refresh_dynamic_structural_portfolio(
+    *, optimizer_revision, current_positive_families, reactivated_families,
+    authoritative_breakdown=None, new_global_best=False, initialized=False,
+):
+    """Track zeroed and reappearing families without changing normal search.
+
+    The accepted optimizer's cumulative available/attempted sets still drive
+    structural-family selection. This separate state is consulted only when
+    deciding whether a generation is truly exhausted. A family that becomes
+    zero no longer blocks exhaustion. If it later reappears in a verified
+    global best, it is marked for one new structural attempt. Transient
+    diversification schedules never refresh this state.
+    """
+    current_positive = set(current_positive_families or ())
+    reactivated = set(reactivated_families or ())
+    if (
+        optimizer_revision not in DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISIONS
+        or not new_global_best
+    ):
+        return current_positive, reactivated, initialized
+
+    positive = _positive_structural_families(authoritative_breakdown)
+    if initialized:
+        reactivated.update(positive - current_positive)
+    reactivated.intersection_update(positive)
+    return positive, reactivated, True
+
+
+def _outstanding_generation_structural_families(
+    *, optimizer_revision, available_families, attempted_families,
+    current_positive_families, reactivated_families,
+):
+    available = set(available_families or ())
+    attempted = set(attempted_families or ())
+    if optimizer_revision not in DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISIONS:
+        return available - attempted
+    current_positive = set(current_positive_families or ())
+    reactivated = set(reactivated_families or ())
+    return (
+        ((available & current_positive) - attempted)
+        | (available & reactivated)
+    )
+
+
+def _generation_structural_exclusions(
+    *, optimizer_revision, attempted_families, reactivated_families,
+):
+    attempted = set(attempted_families or ())
+    if optimizer_revision in DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISIONS:
+        attempted.difference_update(reactivated_families or ())
+    return attempted
 
 
 class Command(BaseCommand):
@@ -143,6 +219,9 @@ class Command(BaseCommand):
         reset_engine_context_pending = False
         generation_attempted_focus_families = set()
         generation_available_focus_families = set()
+        generation_current_positive_focus_families = set()
+        generation_reactivated_focus_families = set()
+        generation_positive_portfolio_initialized = False
         generation_start_primary = 0
         generation_start_proportionality = 0
         consecutive_unproductive_generations = 0
@@ -235,9 +314,20 @@ class Command(BaseCommand):
             if (
                 transition == 'stop'
                 and epoch_kind == 'deep'
-                and (
-                    generation_available_focus_families
-                    - generation_attempted_focus_families
+                and _outstanding_generation_structural_families(
+                    optimizer_revision=optimizer_revision,
+                    available_families=(
+                        generation_available_focus_families
+                    ),
+                    attempted_families=(
+                        generation_attempted_focus_families
+                    ),
+                    current_positive_families=(
+                        generation_current_positive_focus_families
+                    ),
+                    reactivated_families=(
+                        generation_reactivated_focus_families
+                    ),
                 )
             ):
                 # A search generation is not exhausted until its structural
@@ -299,6 +389,9 @@ class Command(BaseCommand):
             nonlocal reset_engine_context_pending
             nonlocal generation_attempted_focus_families
             nonlocal generation_available_focus_families
+            nonlocal generation_current_positive_focus_families
+            nonlocal generation_reactivated_focus_families
+            nonlocal generation_positive_portfolio_initialized
 
             current_swaps = list(best_swaps)
             current_score = best_score
@@ -332,6 +425,23 @@ class Command(BaseCommand):
             epoch_start_proportionality = proportionality_improvements
             generation_attempted_focus_families = set()
             generation_available_focus_families = set()
+            generation_current_positive_focus_families = (
+                _positive_structural_families(
+                    best_authoritative_checkpoint.get('score_breakdown')
+                )
+                if (
+                    optimizer_revision
+                    in DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISIONS
+                    and best_authoritative_checkpoint is not None
+                )
+                else set()
+            )
+            generation_reactivated_focus_families = set()
+            generation_positive_portfolio_initialized = bool(
+                optimizer_revision
+                in DYNAMIC_STRUCTURAL_PORTFOLIO_V2_REVISIONS
+                and best_authoritative_checkpoint is not None
+            )
             # Keep the run's database inputs, contracts, and requests frozen
             # across search-generation resets. A reset starts a new search
             # strategy from the best state; it must not adopt edits made while
@@ -457,7 +567,15 @@ class Command(BaseCommand):
                 ),
                 reset_engine_context=reset_engine_context_pending,
                 exclude_structural_focus_family=sorted(
-                    generation_attempted_focus_families
+                    _generation_structural_exclusions(
+                        optimizer_revision=optimizer_revision,
+                        attempted_families=(
+                            generation_attempted_focus_families
+                        ),
+                        reactivated_families=(
+                            generation_reactivated_focus_families
+                        ),
+                    )
                 ),
                 deep_restart_number=deep_restart_count,
                 minimum_diversification_penalty=(
@@ -483,12 +601,15 @@ class Command(BaseCommand):
             structural_attempt = kernel_result.get(
                 'structural_reconstruction_attempt'
             ) or {}
+            selected_focus_family = structural_attempt.get('selected_family')
             generation_available_focus_families.update(
                 structural_attempt.get('available_families') or ()
             )
-            selected_focus_family = structural_attempt.get('selected_family')
             if selected_focus_family:
                 generation_attempted_focus_families.add(
+                    selected_focus_family
+                )
+                generation_reactivated_focus_families.discard(
                     selected_focus_family
                 )
             resolved_run_number = int(kernel_result['run_number'])
@@ -661,15 +782,34 @@ class Command(BaseCommand):
                     'selection_mode': selection_mode,
                     'operation_count': len(current_swaps),
                 }
-                if (
+                new_global_best = (
                     best_authoritative_checkpoint is None
                     or current_score
                     < best_authoritative_checkpoint['score'] - 0.0001
-                ):
+                )
+                if new_global_best:
                     best_authoritative_checkpoint = {
                         **checkpoint_diagnostic,
                         'operation_chain': list(current_swaps),
                     }
+                    (
+                        generation_current_positive_focus_families,
+                        generation_reactivated_focus_families,
+                        generation_positive_portfolio_initialized,
+                    ) = _refresh_dynamic_structural_portfolio(
+                        optimizer_revision=optimizer_revision,
+                        current_positive_families=(
+                            generation_current_positive_focus_families
+                        ),
+                        reactivated_families=(
+                            generation_reactivated_focus_families
+                        ),
+                        authoritative_breakdown=authoritative_breakdown,
+                        new_global_best=True,
+                        initialized=(
+                            generation_positive_portfolio_initialized
+                        ),
+                    )
                 production_telemetry.record_verified_checkpoint(
                     elapsed_seconds=checkpoint_diagnostic['elapsed_seconds'],
                     accepted_transitions=accepted_transition_count,
@@ -1006,6 +1146,12 @@ class Command(BaseCommand):
             ),
             'generation_available_focus_families': sorted(
                 generation_available_focus_families
+            ),
+            'generation_current_positive_focus_families': sorted(
+                generation_current_positive_focus_families
+            ),
+            'generation_reactivated_focus_families': sorted(
+                generation_reactivated_focus_families
             ),
             'consecutive_unproductive_generations': (
                 consecutive_unproductive_generations
