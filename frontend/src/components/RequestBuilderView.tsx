@@ -1477,7 +1477,8 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
             <div className="request-scope-toggle">
               <button
                 type="button"
-                className={selectedScope === 'USER' ? 'active' : ''}
+                className={`request-mode-user ${selectedScope === 'USER' ? 'active' : ''}`}
+                aria-pressed={selectedScope === 'USER'}
                 onClick={() => {
                   setSelectedScope('USER')
                   if (weight === 'FIXED') setWeight('MEDIUM')
@@ -1487,7 +1488,8 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
               </button>
               <button
                 type="button"
-                className={selectedScope === 'ADMIN' ? 'active' : ''}
+                className={`request-mode-admin ${selectedScope === 'ADMIN' ? 'active' : ''}`}
+                aria-pressed={selectedScope === 'ADMIN'}
                 onClick={() => {
                   setSelectedScope('ADMIN')
                   setWeight(canManageFixedRequests ? 'FIXED' : 'MEDIUM')
@@ -1497,7 +1499,7 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
               </button>
               <button
                 type="button"
-                className={nightsOnly ? 'active' : ''}
+                className={`request-mode-nights ${nightsOnly ? 'active' : ''}`}
                 aria-pressed={nightsOnly}
                 onClick={() => {
                   const nextNightsOnly = !nightsOnly
@@ -1513,6 +1515,13 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
               >
                 Nights Only
               </button>
+            </div>
+          )}
+
+          {isSchedulerMode && (
+            <div className={`request-mode-status request-mode-status-${selectedScope.toLowerCase()}`} aria-live="polite">
+              Entering an {selectedScope === 'ADMIN' ? 'Admin' : 'User'} request
+              {nightsOnly ? ' · Nights only' : ''}
             </div>
           )}
 

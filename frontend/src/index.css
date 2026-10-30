@@ -407,7 +407,13 @@ select option:checked{
 .request-existing-note{padding:5px 7px;border-radius:8px;background:rgba(255,255,255,0.04);color:var(--muted);font-size:11px}
 .request-scope-toggle{display:flex;gap:6px;margin-bottom:6px}
 .request-scope-toggle button{padding:5px 9px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:transparent;color:var(--sidebar-fg);cursor:pointer}
-.request-scope-toggle button.active{background:rgba(79,70,229,0.2);border-color:var(--accent)}
+.request-scope-toggle button.active{color:#fff;font-weight:700;box-shadow:0 1px 3px rgba(15,23,42,.24)}
+.request-scope-toggle button.request-mode-user.active{border-color:#1d4ed8;background:#2563eb}
+.request-scope-toggle button.request-mode-admin.active{border-color:#6d28d9;background:#7c3aed}
+.request-scope-toggle button.request-mode-nights.active{border-color:#0f766e;background:#0d9488}
+.request-mode-status{margin:-1px 0 7px;padding:5px 8px;border:1px solid;border-radius:7px;font-size:11px;font-weight:700}
+.request-mode-status-user{border-color:#93c5fd;background:#eff6ff;color:#1e40af}
+.request-mode-status-admin{border-color:#c4b5fd;background:#f5f3ff;color:#5b21b6}
 .request-template-list{display:grid;gap:5px;max-height:148px;overflow:auto}
 .request-editor-actions{display:flex;justify-content:flex-end;margin-top:6px}
 .request-editor-actions button{padding:7px 13px;border-radius:8px;border:0;background:var(--accent);color:#fff;cursor:pointer}
@@ -448,6 +454,7 @@ select option:checked{
 .request-bulk-header h3{margin:0}
 .request-clear-actions{display:flex;gap:8px;flex-wrap:wrap}
 .request-clear-actions button{padding:7px 10px;border-radius:8px;border:1px solid rgba(248,113,113,0.45);background:rgba(127,29,29,0.18);color:#fecaca;cursor:pointer}
+.request-clear-actions button:hover:not(:disabled){border-color:#f87171;background:rgba(127,29,29,.32)}
 .request-clear-actions button:disabled{opacity:0.55;cursor:not-allowed}
 .request-pattern-panel{margin-top:12px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.08)}
 .request-pattern-panel h4{margin:0 0 8px 0;font-size:14px}
@@ -1643,6 +1650,12 @@ select option {
 .schedule-light-theme .request-pattern-grid button,
 .schedule-light-theme .schedule-block-modal-tabs button,
 .schedule-light-theme .user-self-actions>button{border-color:#cbd5e1;background:#fff;color:#334155}
+.schedule-light-theme .request-scope-toggle button.request-mode-user.active{border-color:#1d4ed8;background:#2563eb;color:#fff}
+.schedule-light-theme .request-scope-toggle button.request-mode-admin.active{border-color:#6d28d9;background:#7c3aed;color:#fff}
+.schedule-light-theme .request-scope-toggle button.request-mode-nights.active{border-color:#0f766e;background:#0d9488;color:#fff}
+.schedule-light-theme .request-clear-actions button{border-color:#ef4444;background:#fee2e2;color:#991b1b;font-weight:700}
+.schedule-light-theme .request-clear-actions button:hover:not(:disabled){border-color:#dc2626;background:#fecaca;color:#7f1d1d}
+.schedule-light-theme .request-selected-date-summary span{border-color:#6366f1;background:#e0e7ff;color:#312e81;font-size:11px;font-weight:700}
 .schedule-light-theme .contract-modal .schedule-block-modal-tabs button.active{border-color:#4f46e5;background:#4f46e5;color:#fff;box-shadow:0 1px 3px rgba(30,41,59,.2)}
 .schedule-light-theme .request-recipient-tabs button,
 .schedule-light-theme .request-group-pane,

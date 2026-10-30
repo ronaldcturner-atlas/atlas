@@ -6,6 +6,11 @@ const requestBuilderSource = readFileSync(
   'utf8',
 )
 
+const requestBuilderStyles = readFileSync(
+  new URL('../src/index.css', import.meta.url),
+  'utf8',
+)
+
 describe('Schedule Block request overview', () => {
   it('shows separate User and Admin priority and weekend totals', () => {
     expect(requestBuilderSource).toContain('Schedule Block Request Totals')
@@ -22,6 +27,27 @@ describe('Schedule Block request overview', () => {
     expect(requestBuilderSource).toContain("option.value !== 'FIXED' || (selectedScope === 'ADMIN' && canManageFixedRequests)")
     expect(requestBuilderSource).toContain("option.value !== 'FIXED' || (bulkScope === 'ADMIN' && canManageFixedRequests)")
     expect(requestBuilderSource).toContain('Fixed (permission required)')
+  })
+
+  it('keeps Admin request scope independent from the selected priority', () => {
+    expect(requestBuilderSource).toContain("setSelectedScope('ADMIN')")
+    expect(requestBuilderSource).toContain("setWeight(canManageFixedRequests ? 'FIXED' : 'MEDIUM')")
+    expect(requestBuilderSource).toContain('<select value={weight} onChange={(event) => setWeight(event.target.value as Weight)}')
+    expect(requestBuilderSource).toContain('<select value={bulkWeight} onChange={(event) => setBulkWeight(event.target.value as Weight)}')
+    expect(requestBuilderSource).toContain('request_scope: selectedScope')
+    expect(requestBuilderSource).toContain('request_scope: bulkScope')
+  })
+
+  it('visually distinguishes request modes and keeps destructive bulk actions readable', () => {
+    expect(requestBuilderSource).toContain('request-mode-user')
+    expect(requestBuilderSource).toContain('request-mode-admin')
+    expect(requestBuilderSource).toContain('request-mode-nights')
+    expect(requestBuilderSource).toContain('Entering an {selectedScope')
+    expect(requestBuilderStyles).toContain('.schedule-light-theme .request-scope-toggle button.request-mode-user.active')
+    expect(requestBuilderStyles).toContain('.schedule-light-theme .request-scope-toggle button.request-mode-admin.active')
+    expect(requestBuilderStyles).toContain('.schedule-light-theme .request-scope-toggle button.request-mode-nights.active')
+    expect(requestBuilderStyles).toContain('.schedule-light-theme .request-clear-actions button')
+    expect(requestBuilderStyles).toContain('.schedule-light-theme .request-selected-date-summary span')
   })
 
   it('does not expose Admin requests while using the User request view', () => {
