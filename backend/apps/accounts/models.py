@@ -65,3 +65,42 @@ class AccountSecurityState(models.Model):
         self.must_change_password = False
         self.password_changed_at = timezone.now()
         self.save(update_fields=['must_change_password', 'password_changed_at'])
+
+
+class UserOnboardingImport(models.Model):
+    """Auditable support-led organization onboarding import."""
+
+    class Status(models.TextChoices):
+        VALIDATED = 'validated', 'Validated'
+        APPLIED = 'applied', 'Applied'
+        UNDONE = 'undone', 'Undone'
+
+    organization = models.ForeignKey(
+        'domains.Organization',
+        on_delete=models.PROTECT,
+        related_name='user_onboarding_imports',
+    )
+    actor = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='user_onboarding_imports',
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.VALIDATED,
+    )
+    source_filename = models.CharField(max_length=255)
+    source_sha256 = models.CharField(max_length=64)
+    preview = models.JSONField(default=dict)
+    result = models.JSONField(default=dict, blank=True)
+    undo_payload = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    applied_at = models.DateTimeField(null=True, blank=True)
+    undone_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        permissions = [
+            ('import_user_onboarding', 'Can import organization user onboarding'),
+        ]

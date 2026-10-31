@@ -1299,7 +1299,8 @@ class ContractSerializer(serializers.ModelSerializer):
             working_user_ids = DomainMembership.objects.filter(
                 domain=contract.domain,
                 active=True,
-                clinically_active=True,
+            ).filter(
+                models.Q(clinically_active=True) | models.Q(clinical_activation_requested=True),
             ).values_list('user_id', flat=True)
             eligible_physician_ids = set(
                 Physician.objects.filter(
@@ -1335,6 +1336,17 @@ class ContractSerializer(serializers.ModelSerializer):
                 domain=contract.domain,
                 physician_id=physician_id,
             )
+            physician = Physician.objects.select_related('user').get(id=physician_id)
+            if physician.active and physician.user.is_active:
+                DomainMembership.objects.filter(
+                    domain=contract.domain,
+                    user=physician.user,
+                    active=True,
+                    clinical_activation_requested=True,
+                ).update(
+                    clinically_active=True,
+                    clinical_activation_requested=False,
+                )
 
     def create(self, validated_data):
         assigned_user_ids = validated_data.pop('assigned_user_ids', None)

@@ -1970,3 +1970,31 @@ select option {
 .partial-rule-list input:not([type=checkbox]){width:100%;box-sizing:border-box;padding:6px 7px}
 .partial-contract-modal .action-spacer{flex:1}
 @media(max-width:900px){.block-plan-toolbar .toolbar-separator{display:none}.partial-contract-modal{width:97vw}.partial-calendar-grid{grid-template-columns:1fr}.partial-rule-list{grid-template-columns:1fr}}
+/* Support-only organization onboarding */
+.onboarding-page { display: grid; gap: 14px; }
+.onboarding-card { background: #fff; border: 1px solid #cbd8e6; border-radius: 10px; padding: 14px; color: #172b43; }
+.onboarding-card h2 { margin: 0 0 8px; font-size: 18px; }
+.onboarding-heading, .onboarding-summary, .onboarding-controls, .onboarding-apply-row { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
+.onboarding-heading { align-items: center; justify-content: space-between; }
+.onboarding-heading p { margin: 3px 0 0; color: #526b84; }
+.onboarding-controls label { display: grid; gap: 4px; min-width: 240px; font-size: 13px; color: #526b84; }
+.onboarding-controls select, .onboarding-controls input { min-height: 36px; border: 1px solid #aebfd0; border-radius: 6px; background: #fff; color: #172b43; padding: 6px 9px; }
+.onboarding-message { margin: 10px 0; padding: 9px 11px; border: 1px solid #8db2d4; border-radius: 6px; background: #edf6ff; color: #173f67; }
+.onboarding-summary { align-items: center; margin-bottom: 10px; }
+.onboarding-summary span { border: 1px solid #cbd8e6; border-radius: 999px; padding: 3px 9px; font-size: 12px; }
+.onboarding-preview-table { max-height: 480px; overflow: auto; border: 1px solid #d8e2ed; border-radius: 7px; }
+.onboarding-preview-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.onboarding-preview-table th { position: sticky; top: 0; z-index: 1; text-align: left; background: #eaf1f8; color: #243f5b; }
+.onboarding-preview-table th, .onboarding-preview-table td { padding: 8px; border-bottom: 1px solid #d8e2ed; vertical-align: top; }
+.onboarding-preview-table small, .onboarding-history small { display: block; margin-top: 2px; color: #526b84; }
+.onboarding-apply-row { justify-content: flex-end; align-items: center; margin-top: 10px; }
+.onboarding-history { display: grid; gap: 6px; }
+.onboarding-history > div { display: grid; grid-template-columns: minmax(260px, 1fr) 90px auto; align-items: center; gap: 12px; padding: 8px; border: 1px solid #d8e2ed; border-radius: 6px; }
+.onboarding-history button + button { margin-left: 6px; }
+.warning-text { color: #8a4b00 !important; }
+.error-text { color: #a51d2d !important; }
+.danger-outline { border-color: #b52a38; color: #9b1c2c; background: #fff; }
+@media (max-width: 760px) {
+  .onboarding-controls label { min-width: 100%; }
+  .onboarding-history > div { grid-template-columns: 1fr; }
+}

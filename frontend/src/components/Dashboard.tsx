@@ -16,9 +16,10 @@ import OrganizationView from './OrganizationView'
 import RolesView from './RolesView'
 import UserDirectoryView from './UserDirectoryView'
 import NotificationsView from './NotificationsView'
+import UserOnboardingView from './UserOnboardingView'
 import { useAuth } from '../contexts/AuthContext'
 
-type AppView = 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications'
+type AppView = 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'user-onboarding'
 
 const VIEW_PATHS: Record<AppView, string> = {
   'my-schedule': '/',
@@ -31,10 +32,12 @@ const VIEW_PATHS: Record<AppView, string> = {
   roles: '/roles',
   organization: '/organization',
   notifications: '/notifications',
+  'user-onboarding': '/support/user-onboarding',
 }
 
 function viewFromPath(pathname: string): AppView | null {
   if (pathname === '/notifications') return 'notifications'
+  if (pathname === '/support/user-onboarding') return 'user-onboarding'
   if (pathname === '/') {
     return 'my-schedule'
   }
@@ -127,6 +130,8 @@ export default function Dashboard() {
       ? 'Schedule'
       : activeView === 'notifications'
       ? 'Notifications'
+      : activeView === 'user-onboarding'
+      ? 'ATLAS Support · User Onboarding'
       : activeView === 'stats'
       ? 'Stats'
         : activeView === 'shift-builder'
@@ -148,7 +153,7 @@ export default function Dashboard() {
       navigate('/', { replace: true })
       return
     }
-    const schedulerOnlyView = ['shift-builder', 'contracts', 'facilities', 'roles', 'organization'].includes(activeView)
+    const schedulerOnlyView = ['shift-builder', 'contracts', 'facilities', 'roles', 'organization', 'user-onboarding'].includes(activeView)
     if (effectiveUserView && (schedulerOnlyView || violationVersionId !== null || blockUsersId !== null)) {
       navigate('/', { replace: true })
       return
@@ -157,10 +162,11 @@ export default function Dashboard() {
       (!canManageShiftTemplates && activeView === 'shift-builder')
       || (!canManageFacilities && activeView === 'facilities')
       || (!canManageContracts && activeView === 'contracts')
+      || (!user?.can_import_user_onboarding && activeView === 'user-onboarding')
     ) {
       navigate('/', { replace: true })
     }
-  }, [activeView, blockUsersId, buildBlockId, canManageContracts, canManageFacilities, canManageShiftTemplates, effectiveUserView, location.pathname, navigate, violationVersionId])
+  }, [activeView, blockUsersId, buildBlockId, canManageContracts, canManageFacilities, canManageShiftTemplates, effectiveUserView, location.pathname, navigate, user?.can_import_user_onboarding, violationVersionId])
 
   const handleFacilitiesChanged = React.useCallback(() => {
     setFacilitiesRefreshToken((current) => current + 1)
@@ -177,6 +183,7 @@ export default function Dashboard() {
         canManageShiftTemplates={canManageShiftTemplates}
         canManageFacilities={canManageFacilities}
         canManageContracts={canManageContracts}
+        canImportUserOnboarding={Boolean(user?.can_import_user_onboarding)}
       />
       <div className="main-area">
         {activeView !== 'my-schedule' && (
@@ -202,6 +209,7 @@ export default function Dashboard() {
           )}
           {activeView === 'my-schedule' && <Calendar shiftsRefreshToken={shiftsRefreshToken} forceUserView={effectiveUserView} />}
           {activeView === 'notifications' && <NotificationsView />}
+          {!effectiveUserView && activeView === 'user-onboarding' && user?.can_import_user_onboarding && <UserOnboardingView />}
           {activeView === 'stats' && <StatsView limitedToHours={effectiveUserView} />}
           {!effectiveUserView && canManageShiftTemplates && activeView === 'shift-builder' && <ShiftsView />}
           {!effectiveUserView && activeView === 'schedule-blocks' && violationVersionId !== null && (

@@ -84,7 +84,11 @@ class OrganizationMembershipSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = OrganizationMembership
-        fields = ['id', 'organization', 'user', 'user_name', 'user_email', 'is_org_admin', 'active']
+        fields = [
+            'id', 'organization', 'user', 'user_name', 'user_email',
+            'display_name', 'organization_user_id', 'onboarding_status',
+            'is_org_admin', 'active',
+        ]
         read_only_fields = ['id', 'organization', 'user_name', 'user_email']
 
     def get_user_name(self, obj):
@@ -102,7 +106,8 @@ class DomainMembershipSerializer(serializers.ModelSerializer):
         model = DomainMembership
         fields = [
             'id', 'domain', 'domain_name', 'user', 'user_name', 'user_email', 'role',
-            'role_template', 'role_template_name', 'clinically_active', 'active',
+            'role_template', 'role_template_name', 'clinically_active',
+            'clinical_activation_requested', 'active',
             'effective_permissions',
         ]
         read_only_fields = [

@@ -104,6 +104,10 @@ def get_default_domain_id():
 
 
 class OrganizationMembership(models.Model):
+	class OnboardingStatus(models.TextChoices):
+		ACTIVE = 'active', 'Active'
+		PENDING_SETUP = 'pending_setup', 'Pending setup'
+
 	organization = models.ForeignKey(
 		Organization,
 		on_delete=models.CASCADE,
@@ -115,6 +119,13 @@ class OrganizationMembership(models.Model):
 		related_name='organization_memberships',
 	)
 	is_org_admin = models.BooleanField(default=False)
+	display_name = models.CharField(max_length=255, blank=True)
+	organization_user_id = models.CharField(max_length=100, blank=True)
+	onboarding_status = models.CharField(
+		max_length=30,
+		choices=OnboardingStatus.choices,
+		default=OnboardingStatus.ACTIVE,
+	)
 	active = models.BooleanField(default=True)
 	created_at = models.DateTimeField(auto_now_add=True)
 	updated_at = models.DateTimeField(auto_now=True)
@@ -125,6 +136,11 @@ class OrganizationMembership(models.Model):
 			models.UniqueConstraint(
 				fields=['organization', 'user'],
 				name='unique_user_membership_per_organization',
+			),
+			models.UniqueConstraint(
+				fields=['organization', 'organization_user_id'],
+				condition=~models.Q(organization_user_id=''),
+				name='unique_org_user_id_per_organization',
 			),
 		]
 
@@ -160,6 +176,7 @@ class DomainMembership(models.Model):
 		blank=True,
 	)
 	clinically_active = models.BooleanField(default=True)
+	clinical_activation_requested = models.BooleanField(default=False)
 	active = models.BooleanField(default=True)
 	created_at = models.DateTimeField(auto_now_add=True)
 	updated_at = models.DateTimeField(auto_now=True)

@@ -29,6 +29,7 @@ export interface User {
     clinically_active: boolean
   } | null
   must_change_password: boolean
+  can_import_user_onboarding: boolean
   domain_access: Array<{
     domain_id: number
     domain_name: string

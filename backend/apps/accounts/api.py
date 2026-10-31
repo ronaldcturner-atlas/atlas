@@ -7,6 +7,8 @@ from django.middleware.csrf import get_token
 from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from django.http import HttpResponse
+from django.utils.text import slugify
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import api_view, authentication_classes, permission_classes, throttle_classes
@@ -14,13 +16,29 @@ from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework import status
 
-from .models import AccountSecurityState, Physician
+from .models import AccountSecurityState, Physician, UserOnboardingImport
+from .onboarding import (
+    apply_import,
+    build_results_workbook,
+    build_template,
+    serialize_batch,
+    undo_import,
+    validate_import,
+)
 from .security import issue_temporary_password
 from .serializers import PhysicianSerializer, UserSerializer
 from .throttles import LoginAccountThrottle, LoginIPThrottle
 from apps.domains.models import Domain, DomainMembership, Organization, OrganizationMembership, RoleTemplate
 from apps.domains.permissions import has_permission, is_org_admin, permitted_domain_ids
 from apps.facilities.models import Facility
+
+
+def _can_import_user_onboarding(user):
+    return bool(user.is_authenticated and user.has_perm('accounts.import_user_onboarding'))
+
+
+def _onboarding_not_found():
+    return Response(status=status.HTTP_404_NOT_FOUND)
 
 
 class CsrfProtectedSessionAuthentication(SessionAuthentication):
@@ -114,6 +132,97 @@ def me_view(request):
     """
     serializer = UserSerializer(request.user)
     return Response(serializer.data)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def onboarding_context(request):
+    if not _can_import_user_onboarding(request.user):
+        return _onboarding_not_found()
+    organizations = Organization.objects.filter(active=True).order_by('name', 'id')
+    imports = UserOnboardingImport.objects.select_related('organization', 'actor')[:25]
+    return Response({
+        'organizations': [{'id': item.id, 'name': item.name} for item in organizations],
+        'imports': [serialize_batch(batch) for batch in imports],
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def onboarding_template(request, organization_id):
+    if not _can_import_user_onboarding(request.user):
+        return _onboarding_not_found()
+    organization = get_object_or_404(Organization, id=organization_id, active=True)
+    response = HttpResponse(
+        build_template(organization),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    response['Content-Disposition'] = f'attachment; filename="atlas-{slugify(organization.name)}-user-onboarding.xlsx"'
+    return response
+
+
+@api_view(['POST'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def onboarding_validate(request):
+    if not _can_import_user_onboarding(request.user):
+        return _onboarding_not_found()
+    organization = get_object_or_404(Organization, id=request.data.get('organization_id'), active=True)
+    uploaded_file = request.FILES.get('file')
+    if uploaded_file is None:
+        return Response({'detail': 'Choose an ATLAS onboarding workbook.'}, status=400)
+    try:
+        batch = validate_import(organization, request.user, uploaded_file)
+    except ValueError as exc:
+        return Response({'detail': str(exc)}, status=400)
+    return Response(serialize_batch(batch), status=201)
+
+
+@api_view(['POST'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def onboarding_apply(request, import_id):
+    if not _can_import_user_onboarding(request.user):
+        return _onboarding_not_found()
+    batch = get_object_or_404(UserOnboardingImport, id=import_id)
+    try:
+        batch = apply_import(batch, request.user, acknowledge_warnings=bool(request.data.get('acknowledge_warnings')))
+    except PermissionError as exc:
+        return Response({'detail': str(exc)}, status=409)
+    except (ValueError, RuntimeError) as exc:
+        batch.refresh_from_db()
+        return Response({'detail': str(exc), 'import': serialize_batch(batch)}, status=409)
+    return Response(serialize_batch(batch))
+
+
+@api_view(['POST'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def onboarding_undo(request, import_id):
+    if not _can_import_user_onboarding(request.user):
+        return _onboarding_not_found()
+    batch = get_object_or_404(UserOnboardingImport, id=import_id)
+    try:
+        batch = undo_import(batch, request.user)
+    except (ValueError, RuntimeError) as exc:
+        return Response({'detail': str(exc)}, status=409)
+    return Response(serialize_batch(batch))
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def onboarding_results(request, import_id):
+    if not _can_import_user_onboarding(request.user):
+        return _onboarding_not_found()
+    batch = get_object_or_404(UserOnboardingImport, id=import_id)
+    if batch.status == UserOnboardingImport.Status.VALIDATED:
+        return Response({'detail': 'Apply the import before downloading results.'}, status=409)
+    response = HttpResponse(
+        build_results_workbook(batch),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    response['Content-Disposition'] = f'attachment; filename="atlas-onboarding-results-{batch.id}.xlsx"'
+    return response
 
 
 @api_view(['POST'])
