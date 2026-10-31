@@ -92,6 +92,7 @@ INSTALLED_APPS = [
     "apps.domains",
     "apps.facilities",
     "apps.scheduling",
+    "apps.notifications",
 ]
 
 MIDDLEWARE = [
@@ -192,3 +193,10 @@ REST_FRAMEWORK = {
         "login_account": os.environ.get("LOGIN_ACCOUNT_RATE", "5/min"),
     },
 }
+
+
+# Notifications fail closed. No credentials are loaded in local development.
+ATLAS_EMAIL_LIVE_RUNTIME = False
+ATLAS_EMAIL_ENABLED = env_bool('ATLAS_EMAIL_ENABLED', False)
+ATLAS_EMAIL_ALL_USERS_APPROVED = env_bool('ATLAS_EMAIL_ALL_USERS_APPROVED', False)
+ATLAS_NOTIFICATION_OWNER_IDS = env_list('ATLAS_NOTIFICATION_OWNER_IDS')

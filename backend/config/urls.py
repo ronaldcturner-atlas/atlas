@@ -8,4 +8,5 @@ urlpatterns = [
     path("api/", include("apps.domains.urls")),
     path("api/", include("apps.facilities.urls")),
     path("api/", include("apps.scheduling.urls")),
+    path("api/notifications/", include("apps.notifications.urls")),
 ]

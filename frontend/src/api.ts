@@ -28,7 +28,7 @@ function isAtlasApiRequest(input: RequestInfo | URL): boolean {
 
 export function installApiRequestSecurity(): void {
   const originalFetch = window.fetch.bind(window)
-  window.fetch = (input: RequestInfo | URL, init: RequestInit = {}) => {
+  window.fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     if (!isAtlasApiRequest(input)) {
       return originalFetch(input, init)
     }
@@ -42,10 +42,32 @@ export function installApiRequestSecurity(): void {
       if (token) headers.set('X-CSRFToken', token)
     }
 
-    return originalFetch(input, {
-      ...init,
-      credentials: init.credentials || 'include',
-      headers,
-    })
+    const secured = { ...init, credentials: init.credentials || 'include', headers }
+    const response = await originalFetch(input, secured)
+    if (response.status !== 428 || typeof init.body !== 'string') return response
+    const choice = await response.clone().json().catch(() => ({}))
+    if (!choice.requires_notification_choice) return response
+    const decision = await chooseNotification(choice.can_mark_urgent === true)
+    if (decision === null) return response
+    return originalFetch(input, { ...secured, body: JSON.stringify({ ...JSON.parse(init.body), ...decision }) })
   }
+}
+
+
+function chooseNotification(canMarkUrgent: boolean): Promise<{ notify: boolean; urgent: boolean } | null> {
+  return new Promise(resolve => {
+    const dialog = document.createElement('dialog')
+    dialog.style.cssText = 'max-width:480px;border:1px solid #b7c9da;border-radius:12px;padding:24px;color:#172b43'
+    const heading = document.createElement('h2'); heading.textContent = 'Notify affected users?'
+    const explanation = document.createElement('p'); explanation.textContent = 'Choose whether to send an email about this published shift change. Delivery safety controls still apply.'
+    dialog.append(heading, explanation)
+    const complete = (choice: { notify: boolean; urgent: boolean } | null) => { dialog.close(); dialog.remove(); resolve(choice) }
+    for (const [label, value] of [['Send email', { notify: true, urgent: false }], ['Do not send email', { notify: false, urgent: false }], ...(canMarkUrgent ? [['Send URGENT email', { notify: true, urgent: true }]] : []), ['Cancel change', null]] as [string, { notify: boolean; urgent: boolean } | null][]) {
+      const button = document.createElement('button'); button.type = 'button'; button.textContent = label
+      button.style.cssText = 'padding:10px;margin:6px;border-radius:6px;cursor:pointer'
+      button.addEventListener('click', () => complete(value)); dialog.append(button)
+    }
+    dialog.addEventListener('cancel', event => { event.preventDefault(); complete(null) })
+    document.body.append(dialog); dialog.showModal()
+  })
 }

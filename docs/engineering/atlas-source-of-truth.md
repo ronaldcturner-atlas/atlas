@@ -488,6 +488,14 @@ The mobile surface never substitutes demonstration schedule data when authoritat
 
 Other destinations or controls that have not been connected to an authoritative API remain preview-only. A visible mobile control is not evidence that its persistence or backend workflow is complete.
 
+## Email Notifications
+
+Approved notification policy and implementation boundaries are maintained in [`email-notifications.md`](email-notifications.md). They cover personal trade/pickup requests and outcomes, scheduler-selected published assignment notices, required schedule-request windows (including three-day and one-day reminders), permission-controlled Urgent messages, global mode and exact-address beta approvals, scoped administration, durable outbox/recovery, retry/expiration, six-month history, and failed-send review.
+
+The 2026-10-30 local build is intended for eventual Railway `mobile-beta` delivery but is not activation approval. **Local Atlas must never send real email or contain Resend credentials**, even after copying Railway data/configuration. Local previews and simulations are permitted. Both delivery gates default Off, the beta allowlist starts empty, and All eligible users requires separate explicit approval. The owner must explicitly designate the existing account controlling global settings; an Org Admin role alone does not grant global notification authority.
+
+The implementation includes the Notifications page, background notification worker and live-provider adapter, signed delivery webhooks, and safety/regression tests. No email worker is automatically deployed, and the local commit must remain unpushed until authorized. Provider verification, exact DNS changes, owner identity, first real test recipient, live acceptance testing, and deployment remain controlled setup steps. Email processing is isolated from optimizer work; do not restart services or deploy during active optimization without express authorization. Future staff announcements and monitored reply-address rules remain undecided.
+
 ## Production Resilience and Disaster Recovery (Future Implementation)
 
 Before Atlas becomes a production dependency at scale, it must have a tested recovery path that does not depend on the continued availability or integrity of the active Railway project or Railway account. This is an approved future production requirement, not a claim that the complete recovery system is currently implemented. Provider-specific commands, responsible personnel, credentials, and incident procedures belong in a separately maintained disaster-recovery runbook.

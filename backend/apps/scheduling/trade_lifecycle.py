@@ -19,7 +19,8 @@ def expire_started_trade_activity(*, now=None):
     now = now or timezone.now()
     expired_trades = ShiftTrade.objects.filter(
         Q(offered_assignment__shift_instance__start_datetime__lte=now)
-        | Q(requested_assignment__shift_instance__start_datetime__lte=now),
+        | Q(requested_assignment__shift_instance__start_datetime__lte=now)
+        | Q(open_shift_instance__start_datetime__lte=now),
         status__in=PENDING_TRADE_STATUSES,
     ).update(status=ShiftTrade.Status.EXPIRED, updated_at=now)
     closed_postings = ShiftPosting.objects.filter(

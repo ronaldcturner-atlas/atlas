@@ -14,6 +14,7 @@ class PasswordChangeRequiredMiddleware:
         '/api/password/change/',
         '/api/health/',
         '/api/ready/',
+        '/api/notifications/webhooks/resend/',
     })
 
     def __init__(self, get_response):

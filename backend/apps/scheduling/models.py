@@ -601,6 +601,11 @@ class ScheduleShiftAssignment(models.Model):
 
 
 class ShiftTrade(models.Model):
+    open_shift_instance = models.ForeignKey(
+        'ScheduleShiftInstance', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='open_pickup_requests',
+    )
+
     class TradeType(models.TextChoices):
         PICKUP = 'PICKUP', 'Pickup'
         TRADE = 'TRADE', 'Trade'
@@ -656,6 +661,7 @@ class ShiftTrade(models.Model):
         super().save(*args, **kwargs)
 
     class Meta:
+        constraints = [models.UniqueConstraint(fields=['open_shift_instance', 'requester'], condition=models.Q(open_shift_instance__isnull=False, status='PENDING_SCHEDULER'), name='unique_pending_open_pickup')]
         ordering = ['-created_at', '-id']
 
 

@@ -155,3 +155,6 @@ LOGGING = {
         },
     },
 }
+
+# Transport also verifies the production module and approved Railway identity.
+ATLAS_EMAIL_LIVE_RUNTIME = True

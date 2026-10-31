@@ -15,9 +15,10 @@ import StatsView from './StatsView'
 import OrganizationView from './OrganizationView'
 import RolesView from './RolesView'
 import UserDirectoryView from './UserDirectoryView'
+import NotificationsView from './NotificationsView'
 import { useAuth } from '../contexts/AuthContext'
 
-type AppView = 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization'
+type AppView = 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications'
 
 const VIEW_PATHS: Record<AppView, string> = {
   'my-schedule': '/',
@@ -29,9 +30,11 @@ const VIEW_PATHS: Record<AppView, string> = {
   physicians: '/physicians',
   roles: '/roles',
   organization: '/organization',
+  notifications: '/notifications',
 }
 
 function viewFromPath(pathname: string): AppView | null {
+  if (pathname === '/notifications') return 'notifications'
   if (pathname === '/') {
     return 'my-schedule'
   }
@@ -122,6 +125,8 @@ export default function Dashboard() {
       ? 'Request Builder'
       : activeView === 'my-schedule'
       ? 'Schedule'
+      : activeView === 'notifications'
+      ? 'Notifications'
       : activeView === 'stats'
       ? 'Stats'
         : activeView === 'shift-builder'
@@ -196,6 +201,7 @@ export default function Dashboard() {
             <h1 className="page-title">{pageTitle}</h1>
           )}
           {activeView === 'my-schedule' && <Calendar shiftsRefreshToken={shiftsRefreshToken} forceUserView={effectiveUserView} />}
+          {activeView === 'notifications' && <NotificationsView />}
           {activeView === 'stats' && <StatsView limitedToHours={effectiveUserView} />}
           {!effectiveUserView && canManageShiftTemplates && activeView === 'shift-builder' && <ShiftsView />}
           {!effectiveUserView && activeView === 'schedule-blocks' && violationVersionId !== null && (

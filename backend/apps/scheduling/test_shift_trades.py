@@ -162,12 +162,12 @@ class ShiftTradeApiTests(TestCase):
         posted = self.client.post(f'/api/schedule-assignments/{self.assignment.id}/posting/', {'mode': 'PICKUP'}, format='json')
         self.assertEqual(posted.status_code, 200)
         self.assertEqual(posted.json()['posting_mode'], 'PICKUP')
-        split = self.client.post(f'/api/schedule-assignments/{self.assignment.id}/split/', {'split_time': '12:00'}, format='json')
+        split = self.client.post(f'/api/schedule-assignments/{self.assignment.id}/split/', {**({'split_time': '12:00'}), 'notify': False}, format='json')
         self.assertEqual(split.status_code, 200)
         self.assertEqual(ScheduleShiftInstance.objects.filter(schedule_version=self.version).count(), 2)
         self.assertEqual(ScheduleShiftAssignment.objects.filter(physician=self.owner).count(), 2)
         self.assertFalse(ShiftPosting.objects.get(assignment=self.assignment).active)
-        unsplit = self.client.post(f'/api/schedule-assignments/{self.assignment.id}/unsplit/', {}, format='json')
+        unsplit = self.client.post(f'/api/schedule-assignments/{self.assignment.id}/unsplit/', {**({}), 'notify': False}, format='json')
         self.assertEqual(unsplit.status_code, 200)
         self.assertEqual(ScheduleShiftInstance.objects.filter(schedule_version=self.version).count(), 1)
         self.assignment.shift_instance.refresh_from_db()
@@ -319,22 +319,22 @@ class ShiftTradeApiTests(TestCase):
             ),
             self.client.post(
                 f'/api/schedule-assignments/{assignment.id}/split/',
-                {'split_time': '12:00'},
+                {**({'split_time': '12:00'}), 'notify': False},
                 format='json',
             ),
             self.client.post(
                 f'/api/schedule-assignments/{assignment.id}/reassign/',
-                {'physician_id': self.requester.id},
+                {**({'physician_id': self.requester.id}), 'notify': False},
                 format='json',
             ),
             self.client.post(
                 f'/api/schedule-assignments/{assignment.id}/open/',
-                {},
+                {**({}), 'notify': False},
                 format='json',
             ),
             self.client.patch(
                 f'/api/shift-instances/{instance.id}/times/',
-                {'start_time': '08:00', 'end_time': '17:00'},
+                {**({'start_time': '08:00', 'end_time': '17:00'}), 'notify': False},
                 format='json',
             ),
             self.client.get(
@@ -342,7 +342,7 @@ class ShiftTradeApiTests(TestCase):
             ),
             self.client.post(
                 f'/api/schedule-assignments/{assignment.id}/swap/',
-                {'target_assignment_id': self.assignment.id},
+                {**({'target_assignment_id': self.assignment.id}), 'notify': False},
                 format='json',
             ),
             self.client.post(
@@ -393,7 +393,7 @@ class ShiftTradeApiTests(TestCase):
 
         reassigned = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/reassign/',
-            {'physician_id': outsider.id},
+            {**({'physician_id': outsider.id}), 'notify': False},
             format='json',
         )
         self.assertEqual(reassigned.status_code, 400)
@@ -401,13 +401,13 @@ class ShiftTradeApiTests(TestCase):
 
         opened = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/open/',
-            {},
+            {**({}), 'notify': False},
             format='json',
         )
         self.assertEqual(opened.status_code, 200)
         filled = self.client.post(
             f'/api/shift-instances/{self.assignment.shift_instance_id}/assign/',
-            {'physician_id': outsider.id},
+            {**({'physician_id': outsider.id}), 'notify': False},
             format='json',
         )
         self.assertEqual(filled.status_code, 400)
@@ -417,7 +417,7 @@ class ShiftTradeApiTests(TestCase):
         self.client.force_authenticate(self.owner_user)
         split = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/split/',
-            {'split_time': '12:00'},
+            {**({'split_time': '12:00'}), 'notify': False},
             format='json',
         )
         self.assertEqual(split.status_code, 200)
@@ -435,7 +435,7 @@ class ShiftTradeApiTests(TestCase):
 
         unsplit = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/unsplit/',
-            {},
+            {**({}), 'notify': False},
             format='json',
         )
 
@@ -453,7 +453,7 @@ class ShiftTradeApiTests(TestCase):
         self.client.force_authenticate(self.owner_user)
         split = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/split/',
-            {'split_time': '12:00'},
+            {**({'split_time': '12:00'}), 'notify': False},
             format='json',
         )
         self.assertEqual(split.status_code, 200)
@@ -465,7 +465,7 @@ class ShiftTradeApiTests(TestCase):
 
         denied = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/unsplit/',
-            {},
+            {**({}), 'notify': False},
             format='json',
         )
         self.assertEqual(denied.status_code, 403)
@@ -474,21 +474,21 @@ class ShiftTradeApiTests(TestCase):
         self.client.force_authenticate(self.scheduler_user)
         selection_required = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/unsplit/',
-            {},
+            {**({}), 'notify': False},
             format='json',
         )
         self.assertEqual(selection_required.status_code, 409)
         self.assertTrue(selection_required.json()['requires_physician_selection'])
         warning = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/unsplit/',
-            {'physician_id': self.requester.id},
+            {**({'physician_id': self.requester.id}), 'notify': False},
             format='json',
         )
         self.assertEqual(warning.status_code, 409)
         self.assertTrue(warning.json()['requires_confirmation'])
         completed = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/unsplit/',
-            {'physician_id': self.requester.id, 'force': True},
+            {**({'physician_id': self.requester.id, 'force': True}), 'notify': False},
             format='json',
         )
         self.assertEqual(completed.status_code, 200)
@@ -520,14 +520,14 @@ class ShiftTradeApiTests(TestCase):
 
         warning = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/reassign/',
-            {'physician_id': self.requester.id},
+            {**({'physician_id': self.requester.id}), 'notify': False},
             format='json',
         )
         self.assertEqual(warning.status_code, 409)
         self.assertTrue(warning.json()['requires_confirmation'])
         completed = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/reassign/',
-            {'physician_id': self.requester.id, 'force': True},
+            {**({'physician_id': self.requester.id, 'force': True}), 'notify': False},
             format='json',
         )
         self.assertEqual(completed.status_code, 200)
@@ -551,7 +551,7 @@ class ShiftTradeApiTests(TestCase):
 
         opened = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/open/',
-            {},
+            {**({}), 'notify': False},
             format='json',
         )
 
@@ -596,21 +596,21 @@ class ShiftTradeApiTests(TestCase):
         self.client.force_authenticate(self.scheduler_user)
         opened = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/open/',
-            {},
+            {**({}), 'notify': False},
             format='json',
         )
         self.assertEqual(opened.status_code, 200)
 
         warning = self.client.post(
             f'/api/shift-instances/{instance_id}/assign/',
-            {'physician_id': self.requester.id},
+            {**({'physician_id': self.requester.id}), 'notify': False},
             format='json',
         )
         self.assertEqual(warning.status_code, 409)
         self.assertTrue(warning.json()['requires_confirmation'])
         assigned = self.client.post(
             f'/api/shift-instances/{instance_id}/assign/',
-            {'physician_id': self.requester.id, 'force': True},
+            {**({'physician_id': self.requester.id, 'force': True}), 'notify': False},
             format='json',
         )
         self.assertEqual(assigned.status_code, 200)
@@ -625,10 +625,11 @@ class ShiftTradeApiTests(TestCase):
 
     def test_eligible_clinician_can_confirm_pickup_of_open_shift(self):
         instance_id = self.assignment.shift_instance_id
+        ShiftTradePolicy.objects.update_or_create(pk=1, defaults={'require_scheduler_approval': False})
         self.client.force_authenticate(self.scheduler_user)
         opened = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/open/',
-            {},
+            {**({}), 'notify': False},
             format='json',
         )
         self.assertEqual(opened.status_code, 200)
@@ -729,13 +730,13 @@ class ShiftTradeApiTests(TestCase):
 
         warning = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/swap/',
-            {'target_assignment_id': target.id},
+            {**({'target_assignment_id': target.id}), 'notify': False},
             format='json',
         )
         self.assertEqual(warning.status_code, 409)
         completed = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/swap/',
-            {'target_assignment_id': target.id, 'force': True},
+            {**({'target_assignment_id': target.id, 'force': True}), 'notify': False},
             format='json',
         )
         self.assertEqual(completed.status_code, 200)
@@ -773,25 +774,22 @@ class ShiftTradeApiTests(TestCase):
 
         response = self.client.post(
             f'/api/schedule-assignments/{self.assignment.id}/swap/',
-            {'target_assignment_id': target.id},
+            {**({'target_assignment_id': target.id}), 'notify': False},
             format='json',
         )
 
         self.assertEqual(response.status_code, 400)
         self.assertIn('once either shift has started', response.json()['detail'])
 
-    def test_pickup_auto_approves_after_owner_accepts(self):
+    def test_posted_pickup_completes_without_owner_acceptance(self):
         ShiftPosting.objects.create(assignment=self.assignment, posted_by=self.owner_user, mode=ShiftPosting.Mode.PICKUP)
         ShiftTradePolicy.objects.create(pk=1, require_scheduler_approval=False)
         self.client.force_authenticate(self.requester_user)
         created = self.client.post('/api/shift-trades/', {'target_assignment_id': self.assignment.id}, format='json')
         self.assertEqual(created.status_code, 201)
-        self.client.force_authenticate(self.owner_user)
-        accepted = self.client.post(f"/api/shift-trades/{created.json()['id']}/accept/", {}, format='json')
-        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(created.json()['status'], 'APPROVED')
         self.assignment.refresh_from_db()
         self.assertEqual(self.assignment.physician, self.requester)
-        self.assertEqual(accepted.json()['status'], 'APPROVED')
 
     def test_trade_auto_approval_swaps_both_published_assignments(self):
         target_instance = ScheduleShiftInstance.objects.create(
@@ -847,7 +845,7 @@ class ShiftTradeApiTests(TestCase):
         )
         ShiftTradePolicy.objects.create(
             pk=1,
-            require_scheduler_approval=False,
+            require_scheduler_approval=True,
         )
         self.client.force_authenticate(self.requester_user)
         created = self.client.post(
@@ -865,14 +863,14 @@ class ShiftTradeApiTests(TestCase):
         self.version.published_optimizer_run = replacement_run
         self.version.save(update_fields=['published_optimizer_run'])
 
-        self.client.force_authenticate(self.owner_user)
+        self.client.force_authenticate(self.scheduler_user)
         accepted = self.client.post(
-            f"/api/shift-trades/{created.json()['id']}/accept/",
+            f"/api/shift-trades/{created.json()['id']}/approve/",
             {},
             format='json',
         )
 
-        self.assertEqual(accepted.status_code, 400)
+        self.assertEqual(accepted.status_code, 409)
         self.assertIn('current published schedule', accepted.json()['detail'])
         self.assignment.refresh_from_db()
         self.assertEqual(self.assignment.physician, self.owner)
@@ -916,12 +914,7 @@ class ShiftTradeApiTests(TestCase):
         }, format='json')
         self.assertEqual(created.status_code, 201)
 
-        self.client.force_authenticate(self.owner_user)
-        accepted = self.client.post(
-            f"/api/shift-trades/{created.json()['id']}/accept/", {},
-            format='json',
-        )
-        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(created.json()['status'], 'APPROVED')
         excluded_assignment.refresh_from_db()
         self.assertEqual(excluded_assignment.physician, self.requester)
 
@@ -1454,14 +1447,14 @@ class ShiftTradeApiTests(TestCase):
         self.client.force_authenticate(self.owner_user)
         denied = self.client.patch(
             f'/api/shift-instances/{self.assignment.shift_instance_id}/times/',
-            {'start_time': '07:00', 'end_time': '17:00'}, format='json',
+            {**({'start_time': '07:00', 'end_time': '17:00'}), 'notify': False}, format='json',
         )
         self.assertEqual(denied.status_code, 403)
 
         self.client.force_authenticate(self.scheduler_user)
         updated = self.client.patch(
             f'/api/shift-instances/{self.assignment.shift_instance_id}/times/',
-            {'start_time': '07:00', 'end_time': '17:00'}, format='json',
+            {**({'start_time': '07:00', 'end_time': '17:00'}), 'notify': False}, format='json',
         )
         self.assertEqual(updated.status_code, 200)
         self.template.refresh_from_db()

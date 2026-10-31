@@ -1,3 +1,4 @@
+from apps.notifications.capture import notification_action
 import calendar
 import copy
 import hashlib
@@ -1320,6 +1321,7 @@ def schedule_assignment_posting(request, assignment_id):
 @api_view(['POST'])
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
+@notification_action
 def schedule_assignment_split(request, assignment_id):
     assignment = _published_assignment_or_404(assignment_id)
     domain = assignment.shift_instance.schedule_version.domain
@@ -1381,6 +1383,7 @@ def schedule_assignment_split(request, assignment_id):
 @api_view(['POST'])
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
+@notification_action
 def schedule_assignment_unsplit(request, assignment_id):
     assignment = _published_assignment_or_404(assignment_id)
     domain = assignment.shift_instance.schedule_version.domain
@@ -1576,6 +1579,7 @@ def schedule_assignment_unsplit(request, assignment_id):
 @api_view(['POST'])
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
+@notification_action
 def schedule_assignment_reassign(request, assignment_id):
     assignment = _published_assignment_or_404(assignment_id)
     domain = assignment.shift_instance.schedule_version.domain
@@ -1600,12 +1604,15 @@ def schedule_assignment_reassign(request, assignment_id):
     assignment.is_locked = True
     assignment.save()
     ShiftPosting.objects.filter(assignment=assignment).update(active=False)
+    ShiftTrade.objects.filter(Q(offered_assignment=assignment) | Q(requested_assignment=assignment),
+        status__in=['PENDING_RECIPIENT', 'PENDING_SCHEDULER']).update(status='CANCELLED', updated_at=timezone.now())
     return Response({'detail': 'Scheduled user changed.'})
 
 
 @api_view(['POST'])
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
+@notification_action
 def schedule_assignment_open(request, assignment_id):
     """Remove one published assignment while retaining its trade audit history."""
     assignment = _published_assignment_or_404(assignment_id)
@@ -1662,6 +1669,7 @@ def schedule_assignment_open(request, assignment_id):
 @api_view(['POST'])
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
+@notification_action
 def shift_instance_assign(request, instance_id):
     """Assign an explicitly open published shift to a selected user."""
     instance = _published_instance_or_404(instance_id, is_locked_open=True)
@@ -1747,6 +1755,11 @@ def shift_instance_assign(request, instance_id):
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
 def shift_instance_pickup(request, instance_id):
+    return _perform_open_shift_pickup(request, instance_id)
+
+
+@transaction.atomic
+def _perform_open_shift_pickup(request, instance_id):
     """Allow an eligible clinician to accept an open published shift."""
     instance = _published_instance_or_404(instance_id, is_locked_open=True)
     domain = instance.schedule_version.domain
@@ -1777,6 +1790,16 @@ def shift_instance_pickup(request, instance_id):
             {'detail': eligibility['ineligibility_reason'] or 'You are not eligible for this shift.'},
             status=status.HTTP_400_BAD_REQUEST,
         )
+
+    if ShiftTradePolicy.load().require_scheduler_approval and not getattr(request, '_approved_open_pickup', False):
+        snapshot = {'id': None, 'date': instance.date.isoformat(), 'facility': instance.facility.name,
+            'physician_name': 'Open shift', 'start_time': instance.start_datetime.isoformat(),
+            'end_time': instance.end_datetime.isoformat()}
+        trade, _ = ShiftTrade.objects.get_or_create(
+            open_shift_instance=instance, requester=physician, status=ShiftTrade.Status.PENDING_SCHEDULER,
+            defaults={'domain': domain, 'trade_type': ShiftTrade.TradeType.PICKUP,
+                'offered_assignment_snapshot': snapshot})
+        return Response(_trade_payload(trade, request.user), status=status.HTTP_202_ACCEPTED)
 
     with transaction.atomic():
         locked_instance = (
@@ -1852,7 +1875,7 @@ def shift_instance_pickup(request, instance_id):
                 {'detail': f'{physician} has an overlapping assignment.'},
                 status=status.HTTP_409_CONFLICT,
             )
-        ScheduleShiftAssignment.objects.create(
+        created_assignment = ScheduleShiftAssignment.objects.create(
             shift_instance=locked_instance,
             physician=physician,
             assignment_source=ScheduleShiftAssignment.AssignmentSource.MANUAL,
@@ -1869,12 +1892,18 @@ def shift_instance_pickup(request, instance_id):
         )
         locked_instance.save(update_fields=['is_locked_open', 'status', 'updated_at'])
         _set_active_run_locked_open(locked_instance, remains_open)
+    if not getattr(request, '_approved_open_pickup', False):
+        ShiftTrade.objects.create(domain=domain, open_shift_instance=instance,
+            offered_assignment=created_assignment, offered_assignment_snapshot=_trade_assignment_payload(created_assignment),
+            requester=physician, trade_type=ShiftTrade.TradeType.PICKUP, status=ShiftTrade.Status.APPROVED,
+            reviewed_at=timezone.now(), reviewed_by=request.user)
     return Response({'detail': 'Open shift picked up.'})
 
 
 @api_view(['PATCH'])
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
+@notification_action
 def shift_instance_times(request, instance_id):
     """Change one published shift instance without altering its recurring template."""
     instance = _published_instance_or_404(instance_id)
@@ -2039,6 +2068,7 @@ def _trade_queryset():
 @api_view(['GET', 'POST'])
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
+@transaction.atomic
 def shift_trades(request):
     expire_started_trade_activity()
     physician = getattr(request.user, 'physician', None)
@@ -2064,6 +2094,8 @@ def shift_trades(request):
     if physician is None:
         return Response({'detail': 'Your user account is not linked to a physician.'}, status=status.HTTP_403_FORBIDDEN)
     target = _published_assignment_or_404(request.data.get('target_assignment_id'))
+    ScheduleShiftAssignment.objects.select_for_update().get(pk=target.pk)
+    target.refresh_from_db()
     if shift_has_started(target):
         return Response(
             {'detail': 'This shift is no longer eligible because its start time has passed.'},
@@ -2112,6 +2144,16 @@ def shift_trades(request):
         requester=physician, recipient=target.physician, trade_type=trade_type,
         note=str(request.data.get('note', '')).strip(),
     )
+    if trade.trade_type == ShiftTrade.TradeType.PICKUP:
+        if ShiftTradePolicy.load().require_scheduler_approval:
+            trade.status = ShiftTrade.Status.PENDING_SCHEDULER
+            trade.save(update_fields=['status', 'updated_at'])
+        else:
+            applied, reason = _apply_shift_trade(trade, reviewed_by=request.user)
+            if not applied:
+                trade.status = ShiftTrade.Status.CANCELLED
+                trade.save(update_fields=['status', 'updated_at'])
+                return Response({'detail': reason}, status=status.HTTP_409_CONFLICT)
     return Response(_trade_payload(_trade_queryset().get(id=trade.id), request.user), status=status.HTTP_201_CREATED)
 
 
@@ -2262,6 +2304,7 @@ def schedule_assignment_trade_options(request, assignment_id):
 @api_view(['POST'])
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
+@notification_action
 def schedule_assignment_swap(request, assignment_id):
     source = _published_assignment_or_404(assignment_id)
     domain = source.shift_instance.schedule_version.domain
@@ -2402,6 +2445,18 @@ def _trade_assignment_is_valid(
 
 
 def _apply_shift_trade(trade, reviewed_by=None, force=False):
+    if trade.open_shift_instance_id:
+        with transaction.atomic():
+            from types import SimpleNamespace
+            response = _perform_open_shift_pickup(SimpleNamespace(user=trade.requester.user,
+                _approved_open_pickup=True), trade.open_shift_instance_id)
+            if response.status_code >= 300:
+                return False, response.data.get('detail', 'Open shift is no longer available.')
+            trade.status = ShiftTrade.Status.APPROVED
+            trade.reviewed_at, trade.reviewed_by = timezone.now(), reviewed_by
+            trade.save(update_fields=['status', 'reviewed_at', 'reviewed_by', 'updated_at'])
+            ShiftTrade.objects.filter(open_shift_instance_id=trade.open_shift_instance_id, status__in=['PENDING_RECIPIENT', 'PENDING_SCHEDULER']).exclude(pk=trade.pk).update(status='CANCELLED', updated_at=timezone.now())
+            return True, ''
     now = timezone.now()
     with transaction.atomic():
         target = ScheduleShiftAssignment.objects.select_for_update().select_related(
@@ -2485,7 +2540,7 @@ def shift_trade_action(request, trade_id, action):
         if trade.recipient.user_id != request.user.id or trade.status != ShiftTrade.Status.PENDING_RECIPIENT:
             return Response({'detail': 'This trade is not awaiting your response.'}, status=status.HTTP_403_FORBIDDEN)
         requires_review = ShiftTradePolicy.load().require_scheduler_approval
-        trade.status = ShiftTrade.Status.PENDING_SCHEDULER if action == 'accept' else ShiftTrade.Status.DECLINED
+        trade.status = (ShiftTrade.Status.PENDING_SCHEDULER if requires_review else trade.status) if action == 'accept' else ShiftTrade.Status.DECLINED
         trade.responded_at = now
         trade.save(update_fields=['status', 'responded_at', 'updated_at'])
         if action == 'accept':
@@ -8844,6 +8899,7 @@ def schedule_block_backdate_context(request, block_id):
 @api_view(['POST'])
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
+@notification_action
 def schedule_block_backdate_shifts(request, block_id):
     block = get_object_or_404(ScheduleBlock.objects.select_related('domain'), id=block_id)
     if not (

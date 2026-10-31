@@ -1,8 +1,8 @@
 import React from 'react'
 
 type SidebarProps = {
-  activeView: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization'
-  onSelectView: (view: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization') => void
+  activeView: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications'
+  onSelectView: (view: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications') => void
   userView: boolean
   canManageOrganization: boolean
   canViewRoles: boolean
@@ -129,6 +129,7 @@ export default function Sidebar({ activeView, onSelectView, userView, canManageO
           <span className="nav-icon" aria-hidden="true">●</span>
           <span className="nav-label">Users</span>
         </button>
+        <button type="button" className={activeView === 'notifications' ? 'active' : ''} onClick={() => onSelectView('notifications')} title="Notifications"><span className="nav-icon" aria-hidden="true">✉</span><span className="nav-label">Notifications</span></button>
       </nav>
       {activeView === 'my-schedule' && (
         <section className="sidebar-shift-legend" aria-label="Shift colors">

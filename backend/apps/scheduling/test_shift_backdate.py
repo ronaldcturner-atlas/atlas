@@ -1,5 +1,6 @@
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -220,14 +221,14 @@ class ShiftBackdateWorkflowTests(TestCase):
             'end_date': self.future_date.isoformat(),
         }
         preview = self.client.post(
-            f'/api/schedule-blocks/{block.id}/backdate-shifts/', payload, format='json',
+            f'/api/schedule-blocks/{block.id}/backdate-shifts/', {**(payload), 'notify': False}, format='json',
         )
         self.assertEqual(preview.status_code, 200)
         self.assertEqual(preview.json()['changes'][0]['action'], 'UPDATE')
 
         applied = self.client.post(
             f'/api/schedule-blocks/{block.id}/backdate-shifts/',
-            {**payload, 'apply': True},
+            {**({**payload, 'apply': True}), 'notify': False},
             format='json',
         )
         self.assertEqual(applied.status_code, 200)
@@ -270,12 +271,12 @@ class ShiftBackdateWorkflowTests(TestCase):
         )
         response = self.client.post(
             f'/api/schedule-blocks/{block.id}/backdate-shifts/',
-            {
+            {**({
                 'shift_template_ids': [new_template.id],
                 'start_date': self.future_date.isoformat(),
                 'end_date': self.future_date.isoformat(),
                 'apply': True,
-            },
+            }), 'notify': False},
             format='json',
         )
         self.assertEqual(response.status_code, 200)
@@ -322,7 +323,7 @@ class ShiftBackdateWorkflowTests(TestCase):
         )
 
         preview = self.client.post(
-            f'/api/schedule-blocks/{block.id}/backdate-shifts/', payload, format='json',
+            f'/api/schedule-blocks/{block.id}/backdate-shifts/', {**(payload), 'notify': False}, format='json',
         )
         self.assertEqual(preview.status_code, 200)
         removal = next(row for row in preview.json()['changes'] if row['action'] == 'REMOVE')
@@ -338,11 +339,11 @@ class ShiftBackdateWorkflowTests(TestCase):
 
         applied = self.client.post(
             f'/api/schedule-blocks/{block.id}/backdate-shifts/',
-            {
+            {**({
                 **payload,
                 'apply': True,
                 'assignment_transfers': {str(old_instance.id): replacement.id},
-            },
+            }), 'notify': False},
             format='json',
         )
         self.assertEqual(applied.status_code, 200)
@@ -406,7 +407,7 @@ class ShiftBackdateWorkflowTests(TestCase):
         )
         removed = self.client.post(
             f'/api/schedule-blocks/{block.id}/backdate-shifts/',
-            {**payload, 'apply': True},
+            {**({**payload, 'apply': True}), 'notify': False},
             format='json',
         )
         self.assertEqual(removed.status_code, 200)
@@ -428,13 +429,13 @@ class ShiftBackdateWorkflowTests(TestCase):
             {row['id'] for row in restored_context.json()['shift_templates']},
         )
         preview = self.client.post(
-            f'/api/schedule-blocks/{block.id}/backdate-shifts/', payload, format='json',
+            f'/api/schedule-blocks/{block.id}/backdate-shifts/', {**(payload), 'notify': False}, format='json',
         )
         self.assertEqual(preview.status_code, 200)
         self.assertEqual(preview.json()['changes'][0]['action'], 'RESTORE')
         restored = self.client.post(
             f'/api/schedule-blocks/{block.id}/backdate-shifts/',
-            {**payload, 'apply': True},
+            {**({**payload, 'apply': True}), 'notify': False},
             format='json',
         )
         self.assertEqual(restored.status_code, 200)
@@ -465,7 +466,7 @@ class ShiftBackdateWorkflowTests(TestCase):
             'apply': True,
         }
         applied = self.client.post(
-            f'/api/schedule-blocks/{block.id}/backdate-shifts/', payload, format='json',
+            f'/api/schedule-blocks/{block.id}/backdate-shifts/', {**(payload), 'notify': False}, format='json',
         )
         self.assertEqual(applied.status_code, 200)
         self.assertEqual(applied.json()['changes'][0]['action'], 'UPDATE')
@@ -650,7 +651,7 @@ class ShiftBackdateWorkflowTests(TestCase):
             'end_date': (block.end_date + timedelta(days=1)).isoformat(),
         }
         too_late = self.client.post(
-            f'/api/schedule-blocks/{block.id}/backdate-shifts/', payload, format='json',
+            f'/api/schedule-blocks/{block.id}/backdate-shifts/', {**(payload), 'notify': False}, format='json',
         )
         self.assertEqual(too_late.status_code, 400)
         self.assertIn('end_date', too_late.json())
@@ -661,7 +662,8 @@ class ShiftBackdateWorkflowTests(TestCase):
         )
         self.assertEqual(forbidden.status_code, 403)
 
-    def test_backdate_skips_shift_that_has_already_started(self):
+    @patch('django.utils.timezone.now', return_value=datetime(2036, 9, 1, 16, tzinfo=ZoneInfo('UTC')))
+    def test_backdate_skips_shift_that_has_already_started(self, _clock):
         today = timezone.localdate()
         started_template = ShiftTemplate.objects.create(
             domain=self.domain,
@@ -698,11 +700,11 @@ class ShiftBackdateWorkflowTests(TestCase):
         version.save(update_fields=['published_optimizer_run'])
         response = self.client.post(
             f'/api/schedule-blocks/{block.id}/backdate-shifts/',
-            {
+            {**({
                 'shift_template_ids': [started_template.id],
                 'start_date': today.isoformat(),
                 'end_date': today.isoformat(),
-            },
+            }), 'notify': False},
             format='json',
         )
         self.assertEqual(response.status_code, 200)
@@ -743,12 +745,12 @@ class ShiftBackdateWorkflowTests(TestCase):
         self.template.save(update_fields=['active_days_of_week', 'end_time'])
         response = self.client.post(
             f'/api/schedule-blocks/{first_block.id}/backdate-shifts/',
-            {
+            {**({
                 'shift_template_ids': [self.template.id],
                 'start_date': second_date.isoformat(),
                 'end_date': second_date.isoformat(),
                 'apply': True,
-            },
+            }), 'notify': False},
             format='json',
         )
         self.assertEqual(response.status_code, 200)

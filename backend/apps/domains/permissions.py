@@ -26,7 +26,7 @@ PERMISSION_GROUPS = OrderedDict([
         ('manage_any_shift_posting', 'Manage postings for any published shift'),
         ('manage_user_offers_trades', 'Manage shift offers and trades for users'),
         ('approve_pickups_trades', 'Approve shift pickups and trades'),
-        ('send_urgent_shift_notifications', 'Send urgent shift notifications'),
+        ('send_urgent_shift_notifications', 'Mark shift-change notifications Urgent'),
         ('batch_update_published_shifts', 'Batch update Shift Builder changes in published schedules'),
     ])),
     ('Build and publication', OrderedDict([
@@ -37,6 +37,7 @@ PERMISSION_GROUPS = OrderedDict([
         ('unpublish_schedule', 'Unpublish schedules'),
     ])),
     ('Configuration', OrderedDict([
+        ('manage_notification_settings', 'Manage notification settings'),
         ('manage_shift_templates', 'Manage shift templates'),
         ('manage_regional_facilities', 'Manage regional facilities'),
         ('manage_domains', 'Manage domains within a region'),
