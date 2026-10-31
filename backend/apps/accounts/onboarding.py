@@ -18,8 +18,11 @@ from apps.domains.models import (
     Domain,
     DomainMembership,
     OrganizationMembership,
+    Organization,
+    Region,
     RoleTemplate,
 )
+from apps.domains.permissions import DEFAULT_ROLE_DEFINITIONS
 
 from .models import AccountSecurityState, Physician, UserOnboardingImport
 
@@ -37,6 +40,37 @@ ACCESS_VIEW_ONLY = 'view_only'
 ACCESS_CLINICAL = 'clinically_active'
 MAX_FILE_SIZE = 5 * 1024 * 1024
 MAX_ROWS = 2000
+
+
+@transaction.atomic
+def create_organization(*, name, setup_contact_email=''):
+    normalized_name = _clean_text(name)
+    normalized_email = _clean_email(setup_contact_email)
+    if not normalized_name:
+        raise ValueError('Organization name is required.')
+    if normalized_email:
+        try:
+            validate_email(normalized_email)
+        except ValidationError as exc:
+            raise ValueError('Enter a valid setup contact email address.') from exc
+    if Organization.objects.filter(name__iexact=normalized_name).exists():
+        raise ValueError('An Organization with this name already exists.')
+    organization = Organization.objects.create(
+        name=normalized_name,
+        setup_contact_email=normalized_email,
+    )
+    region = Region.objects.create(organization=organization, name=normalized_name)
+    for system_key, role_name, permissions in DEFAULT_ROLE_DEFINITIONS:
+        RoleTemplate.objects.create(
+            region=region,
+            name=role_name,
+            system_key=system_key,
+            permissions=sorted(permissions),
+            notification_defaults={},
+            active=True,
+        )
+    Domain.objects.create(region=region, name='Physician')
+    return organization
 
 
 def domain_header(domain):

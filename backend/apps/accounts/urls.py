@@ -8,6 +8,7 @@ urlpatterns = [
     path("logout/", api.logout_view, name="logout"),
     path("me/", api.me_view, name="me"),
     path("support/user-onboarding/", api.onboarding_context, name="onboarding_context"),
+    path("support/org-setup/organizations/", api.onboarding_organization_create, name="onboarding_organization_create"),
     path("support/user-onboarding/template/<int:organization_id>/", api.onboarding_template, name="onboarding_template"),
     path("support/user-onboarding/validate/", api.onboarding_validate, name="onboarding_validate"),
     path("support/user-onboarding/<int:import_id>/apply/", api.onboarding_apply, name="onboarding_apply"),

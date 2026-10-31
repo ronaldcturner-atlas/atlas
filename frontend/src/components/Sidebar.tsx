@@ -1,18 +1,18 @@
 import React from 'react'
 
 type SidebarProps = {
-  activeView: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'user-onboarding'
-  onSelectView: (view: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'user-onboarding') => void
+  activeView: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'org-setup'
+  onSelectView: (view: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'org-setup') => void
   userView: boolean
   canManageOrganization: boolean
   canViewRoles: boolean
   canManageShiftTemplates: boolean
   canManageFacilities: boolean
   canManageContracts: boolean
-  canImportUserOnboarding: boolean
+  canManageOrgSetup: boolean
 }
 
-export default function Sidebar({ activeView, onSelectView, userView, canManageOrganization, canViewRoles, canManageShiftTemplates, canManageFacilities, canManageContracts, canImportUserOnboarding }: SidebarProps){
+export default function Sidebar({ activeView, onSelectView, userView, canManageOrganization, canViewRoles, canManageShiftTemplates, canManageFacilities, canManageContracts, canManageOrgSetup }: SidebarProps){
   const [collapsed, setCollapsed] = React.useState(() => (
     window.localStorage.getItem('atlas-sidebar-collapsed') === 'true'
   ))
@@ -131,7 +131,7 @@ export default function Sidebar({ activeView, onSelectView, userView, canManageO
           <span className="nav-label">Users</span>
         </button>
         <button type="button" className={activeView === 'notifications' ? 'active' : ''} onClick={() => onSelectView('notifications')} title="Notifications"><span className="nav-icon" aria-hidden="true">✉</span><span className="nav-label">Notifications</span></button>
-        {!userView && canImportUserOnboarding && <button type="button" className={activeView === 'user-onboarding' ? 'active' : ''} onClick={() => onSelectView('user-onboarding')} title="User Onboarding"><span className="nav-icon" aria-hidden="true">⇧</span><span className="nav-label">User Onboarding</span></button>}
+        {!userView && canManageOrgSetup && <button type="button" className={activeView === 'org-setup' ? 'active' : ''} onClick={() => onSelectView('org-setup')} title="Org Setup"><span className="nav-icon" aria-hidden="true">⇧</span><span className="nav-label">Org Setup</span></button>}
       </nav>
       {activeView === 'my-schedule' && (
         <section className="sidebar-shift-legend" aria-label="Shift colors">

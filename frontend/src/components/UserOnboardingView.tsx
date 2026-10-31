@@ -27,7 +27,9 @@ type ImportBatch = {
   result?: { counts?: Record<string, number> }
 }
 
-export default function UserOnboardingView() {
+type UserOnboardingViewProps = { preferredOrganizationId?: number | null }
+
+export default function UserOnboardingView({ preferredOrganizationId = null }: UserOnboardingViewProps) {
   const [organizations, setOrganizations] = React.useState<Organization[]>([])
   const [history, setHistory] = React.useState<ImportBatch[]>([])
   const [organizationId, setOrganizationId] = React.useState<number | ''>('')
@@ -43,8 +45,12 @@ export default function UserOnboardingView() {
     const data = await response.json()
     setOrganizations(data.organizations || [])
     setHistory(data.imports || [])
-    setOrganizationId((current) => current || data.organizations?.[0]?.id || '')
-  }, [])
+    setOrganizationId((current) => (
+      preferredOrganizationId && data.organizations?.some((item: Organization) => item.id === preferredOrganizationId)
+        ? preferredOrganizationId
+        : current || data.organizations?.[0]?.id || ''
+    ))
+  }, [preferredOrganizationId])
 
   React.useEffect(() => { load().catch((error) => setMessage(error.message)) }, [load])
 

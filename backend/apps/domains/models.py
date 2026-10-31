@@ -4,6 +4,7 @@ from django.conf import settings
 
 class Organization(models.Model):
 	name = models.CharField(max_length=160, unique=True)
+	setup_contact_email = models.EmailField(blank=True)
 	active = models.BooleanField(default=True)
 	created_at = models.DateTimeField(auto_now_add=True)
 	updated_at = models.DateTimeField(auto_now=True)
@@ -13,14 +14,24 @@ class Organization(models.Model):
 
 	class Meta:
 		ordering = ['name']
+		permissions = [
+			('manage_org_setup', 'Can manage Atlas organization setup'),
+		]
 
 
 def get_default_organization_id():
-	organization, _ = Organization.objects.get_or_create(
+	organization_id = Organization.objects.filter(
 		name='Lowcountry Emergency Physicians',
-		defaults={'active': True},
-	)
-	return organization.id
+	).values_list('id', flat=True).first()
+	if organization_id is not None:
+		return organization_id
+	organization_id = Organization.objects.order_by('id').values_list('id', flat=True).first()
+	if organization_id is not None:
+		return organization_id
+	return Organization.objects.create(
+		name='Lowcountry Emergency Physicians',
+		active=True,
+	).id
 
 
 class Region(models.Model):
@@ -49,12 +60,17 @@ class Region(models.Model):
 
 def get_default_region_id():
 	organization_id = get_default_organization_id()
-	region, _ = Region.objects.get_or_create(
+	region_id = Region.objects.filter(
 		organization_id=organization_id,
 		name='Lowcountry Emergency Physicians',
-		defaults={'active': True},
-	)
-	return region.id
+	).values_list('id', flat=True).first()
+	if region_id is not None:
+		return region_id
+	return Region.objects.create(
+		organization_id=organization_id,
+		name='Lowcountry Emergency Physicians',
+		active=True,
+	).id
 
 
 class Domain(models.Model):
@@ -91,9 +107,9 @@ class Domain(models.Model):
 
 
 def get_default_domain_id():
-	existing_domain = Domain.objects.order_by('-id').first()
-	if existing_domain is not None:
-		return existing_domain.id
+	existing_domain_id = Domain.objects.order_by('-id').values_list('id', flat=True).first()
+	if existing_domain_id is not None:
+		return existing_domain_id
 	region_id = get_default_region_id()
 	domain, _ = Domain.objects.get_or_create(
 		region_id=region_id,

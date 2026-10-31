@@ -5,7 +5,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.middleware.csrf import get_token
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.http import HttpResponse
 from django.utils.text import slugify
@@ -21,6 +21,7 @@ from .onboarding import (
     apply_import,
     build_results_workbook,
     build_template,
+    create_organization,
     serialize_batch,
     undo_import,
     validate_import,
@@ -28,13 +29,19 @@ from .onboarding import (
 from .security import issue_temporary_password
 from .serializers import PhysicianSerializer, UserSerializer
 from .throttles import LoginAccountThrottle, LoginIPThrottle
-from apps.domains.models import Domain, DomainMembership, Organization, OrganizationMembership, RoleTemplate
+from apps.domains.models import AuditEvent, Domain, DomainMembership, Organization, OrganizationMembership, RoleTemplate
 from apps.domains.permissions import has_permission, is_org_admin, permitted_domain_ids
 from apps.facilities.models import Facility
 
 
 def _can_import_user_onboarding(user):
-    return bool(user.is_authenticated and user.has_perm('accounts.import_user_onboarding'))
+    return bool(
+        user.is_authenticated
+        and (
+            user.has_perm('domains.manage_org_setup')
+            or user.has_perm('accounts.import_user_onboarding')
+        )
+    )
 
 
 def _onboarding_not_found():
@@ -139,12 +146,55 @@ def me_view(request):
 def onboarding_context(request):
     if not _can_import_user_onboarding(request.user):
         return _onboarding_not_found()
-    organizations = Organization.objects.filter(active=True).order_by('name', 'id')
+    organizations = Organization.objects.filter(active=True).annotate(
+        region_count=Count('regions', distinct=True),
+        domain_count=Count('regions__domains', distinct=True),
+    ).order_by('name', 'id')
     imports = UserOnboardingImport.objects.select_related('organization', 'actor')[:25]
     return Response({
-        'organizations': [{'id': item.id, 'name': item.name} for item in organizations],
+        'organizations': [{
+            'id': item.id,
+            'name': item.name,
+            'setup_contact_email': item.setup_contact_email,
+            'region_count': item.region_count,
+            'domain_count': item.domain_count,
+            'created_at': item.created_at.isoformat(),
+        } for item in organizations],
         'imports': [serialize_batch(batch) for batch in imports],
     })
+
+
+@api_view(['POST'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def onboarding_organization_create(request):
+    if not _can_import_user_onboarding(request.user):
+        return _onboarding_not_found()
+    try:
+        organization = create_organization(
+            name=request.data.get('name'),
+            setup_contact_email=request.data.get('setup_contact_email'),
+        )
+    except ValueError as exc:
+        return Response({'detail': str(exc)}, status=400)
+    AuditEvent.objects.create(
+        organization=organization,
+        actor=request.user,
+        action='organization_created_by_atlas_support',
+        details={
+            'setup_contact_email_recorded': bool(organization.setup_contact_email),
+            'access_granted': False,
+            'notification_sent': False,
+        },
+    )
+    return Response({
+        'id': organization.id,
+        'name': organization.name,
+        'setup_contact_email': organization.setup_contact_email,
+        'region_count': 1,
+        'domain_count': 1,
+        'created_at': organization.created_at.isoformat(),
+    }, status=201)
 
 
 @api_view(['GET'])

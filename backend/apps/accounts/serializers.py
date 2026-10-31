@@ -27,6 +27,7 @@ class UserSerializer(serializers.ModelSerializer):
     test_access = serializers.SerializerMethodField()
     must_change_password = serializers.SerializerMethodField()
     can_import_user_onboarding = serializers.SerializerMethodField()
+    can_manage_org_setup = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -38,6 +39,7 @@ class UserSerializer(serializers.ModelSerializer):
             'can_test_access', 'test_access',
             'must_change_password',
             'can_import_user_onboarding',
+            'can_manage_org_setup',
         ]
 
     def get_physician_id(self, obj):
@@ -159,6 +161,12 @@ class UserSerializer(serializers.ModelSerializer):
 
     def get_can_import_user_onboarding(self, obj):
         return bool(obj.has_perm('accounts.import_user_onboarding'))
+
+    def get_can_manage_org_setup(self, obj):
+        return bool(
+            obj.has_perm('domains.manage_org_setup')
+            or obj.has_perm('accounts.import_user_onboarding')
+        )
 
 
 class PhysicianSerializer(serializers.ModelSerializer):

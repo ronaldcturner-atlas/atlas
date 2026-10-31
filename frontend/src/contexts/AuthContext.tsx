@@ -30,6 +30,7 @@ export interface User {
   } | null
   must_change_password: boolean
   can_import_user_onboarding: boolean
+  can_manage_org_setup: boolean
   domain_access: Array<{
     domain_id: number
     domain_name: string

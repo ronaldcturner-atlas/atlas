@@ -36,6 +36,27 @@ class UserOnboardingImportTests(TestCase):
             content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         )
 
+    def test_support_can_create_organization_without_access_or_notification(self):
+        response = self.client.post(
+            '/api/support/org-setup/organizations/',
+            data={
+                'name': 'New Atlas Organization',
+                'setup_contact_email': 'future.admin@example.com',
+            },
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        organization = Organization.objects.get(name='New Atlas Organization')
+        self.assertEqual(organization.setup_contact_email, 'future.admin@example.com')
+        self.assertFalse(OrganizationMembership.objects.filter(organization=organization).exists())
+        region = organization.regions.get(name='New Atlas Organization')
+        self.assertTrue(region.domains.filter(name='Physician').exists())
+        self.assertTrue(RoleTemplate.objects.filter(region=region, system_key='view_only').exists())
+        self.assertTrue(RoleTemplate.objects.filter(region=region, system_key='staff_physician').exists())
+        audit = organization.audit_events.get(action='organization_created_by_atlas_support')
+        self.assertFalse(audit.details['access_granted'])
+        self.assertFalse(audit.details['notification_sent'])
+
     def test_support_import_creates_pending_user_without_password_or_email(self):
         upload = self.workbook([[
             'Jane', 'Example', 'Example', 'JANE@example.com', '(843) 555-1212', '0007',
