@@ -39,19 +39,22 @@ revision is never redefined.
 
 ## Change workflow
 
-1. Start from a clean branch at the currently approved stable revision.
-2. Create a branch named `optimizer/<short-change-name>`.
-3. Keep instrumentation, schema, scoring, search behavior, and UI changes in
+1. Review `docs/engineering/optimizer-experiment-ledger.md`. Do not repeat an
+   excluded experiment unless its documented revisit condition is satisfied.
+2. Start from a clean branch at the currently approved stable revision.
+3. Create a branch named `optimizer/<short-change-name>`.
+4. Keep instrumentation, schema, scoring, search behavior, and UI changes in
    separate commits.
-4. Add the candidate revision to the supported-revision registry, but leave
+5. Add the candidate revision to the supported-revision registry, but leave
    `ATLAS_OPTIMIZER_REVISION` pointed at the stable revision.
-5. Add authoritative parity tests for every objective component affected by
+6. Add authoritative parity tests for every objective component affected by
    the change.
-6. Run the fixed benchmark snapshot with identical seeds, runtime, scoring
+7. Run the fixed benchmark snapshot with identical seeds, runtime, scoring
    revision, and configuration digest for stable and candidate revisions.
-7. Record the benchmark result before promotion.
-8. Promote by changing only the configured revision after all gates pass.
-9. Keep the immediately previous stable revision executable for at least one
+8. Record the benchmark result and decision in the experiment ledger before
+   promotion or rejection.
+9. Promote by changing only the configured revision after all gates pass.
+10. Keep the immediately previous stable revision executable for at least one
    release and throughout the operational rollback window.
 
 ## Required gates

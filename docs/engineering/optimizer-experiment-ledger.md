@@ -1,0 +1,261 @@
+# Atlas optimizer experiment ledger
+
+This ledger prevents rejected, neutral, and inconclusive optimizer ideas from
+being rediscovered and retested without new evidence. Consult it before
+implementing any optimizer behavior change.
+
+The ledger is deliberately separate from the revision registry. A revision can
+remain executable for historical reproducibility even when its experiment is
+not approved for promotion.
+
+## Decision meanings
+
+- **Accepted checkpoint**: approved behavior that later experiments may use as
+  a control.
+- **Exclude**: tested and not worthwhile under the recorded evidence. Do not
+  retry without satisfying the entry's revisit condition.
+- **Inconclusive**: the experiment did not isolate causality. It may be revisited
+  only with a design that removes the recorded ambiguity.
+
+For every new experiment, record the stable control, candidate revision, scoring
+revision, source/configuration digest, seeds, work or runtime limit, Fresh Fill
+and continuation evidence when applicable, component scores, efficiency, and
+the final decision.
+
+## Current accepted lineage
+
+The current accepted lineage is:
+
+1. `v2.availability.1`
+2. `v2.multistart-freshfill.1`
+3. `v2.multistart-circadian-reconstruction.1`
+4. `v2.multistart-circadian-weekend-spread.1`
+5. `v2.multistart-circadian-weekend-spread-zero-stop.1`
+6. `v2.multistart-circadian-weekend-spread-dynamic-portfolio.1`
+
+Scoring changes are not part of this lineage. The comparison scoring revision
+for the experiments below is `score.2026-10-17.1` unless stated otherwise.
+
+## Quick rejection index
+
+| ID | Experiment | Decision | Primary reason |
+| --- | --- | --- | --- |
+| EXP-001 | Temporal plateau escalation and ranked targeting | Exclude | Repeatable post-plateau quality regression under equal work |
+| EXP-002 | Combined circadian plus Balanced Weekend Exchange | Exclude | Worse Fresh Fill and continuation results than the accepted checkpoint |
+| EXP-003 | Interleaved focused temporal reconstruction | Exclude | Same-seed Fresh Fill regression on both controls |
+| EXP-004 | Terminal-only temporal reconstruction | Exclude | Feature produced no attributable accepted reduction |
+| EXP-005 | Expand Fresh Fill constructor race from 6 to 12 | Exclude | Repeatedly selected starts with worse 120-minute outcomes |
+| EXP-006 | Component-aware constructor challenger selection | Exclude | Pilot challengers did not reliably beat the six-candidate incumbent |
+| EXP-007 | Always-on coordinated/coupled shift repair | Exclude | One material regression and no repeatable pairwise benefit |
+| EXP-008 | Coupled shift repair as fallback only | Exclude | Failed to preserve accepted same-seed Fresh Fill performance |
+| EXP-009 | Reuse authoritative validation results | Exclude | Same-seed quality and efficiency benefit did not repeat |
+| EXP-010 | Aggregate-dominant structural targeting | Exclude | Controlled plateau pilot did not establish repeatable improvement |
+| EXP-011 | Spread-guided diversification | Exclude | Mixed same-seed results; no generalizable quality advantage |
+| EXP-012 | Cache selected-physician fallback scoring context | Exclude | Micro-optimization did not improve complete production-path efficiency |
+
+## Detailed records
+
+### EXP-001: Temporal plateau escalation and ranked targeting
+
+- **Purpose:** escape post-plateau local optima by escalating temporal repairs
+  and then ranking temporal targets.
+- **Candidate boundary:** `v2.temporal-escalation.1`, followed by
+  `v2.temporal-targeting.1`.
+- **Control:** `v2.weekend-exchange.1` / `v2.temporal.1`, depending on the
+  boundary comparison.
+- **Evidence:** rollback-only equal-work comparisons from common saved sources.
+  On Run 201, 500 neighborhoods with the same seed produced 920,200 for
+  Temporal, 995,200 for Weekend Exchange, and 1,075,200 for Targeting. On Run
+  203, Weekend Exchange reached 832,100 while Temporal Escalation reached
+  896,100. All retained zero hard penalties and comparable work.
+- **Decision:** **Exclude.** The first repeatably regressive boundary was the
+  Temporal Plateau Escalation behavior; ranked targeting did not recover it.
+- **Revisit only if:** the escalation activation and acceptance mechanism is
+  redesigned and proves an improvement on at least two different sources under
+  equal work before any full Fresh Fill runs.
+
+### EXP-002: Combined circadian plus Balanced Weekend Exchange
+
+- **Purpose:** add Balanced Weekend Exchange to the accepted multistart and
+  circadian-reconstruction search.
+- **Candidate:** `v2.multistart-circadian-weekend-exchange.1`.
+- **Control:** `v2.multistart-circadian-reconstruction.1`.
+- **Evidence:** candidate Fresh Fill Runs 237-238 finished at 873,100 and
+  1,077,100. Accepted controls Runs 233-234 finished at 755,100 and 757,200.
+  Candidate continuations Runs 239-240 improved the same parent schedules only
+  to 743,200 and 691,100, compared with accepted continuation Runs 236 and 235
+  at 639,200 and 601,100.
+- **Decision:** **Exclude.** Both Fresh Fill and mature-schedule behavior were
+  materially weaker.
+- **Revisit only if:** a new implementation is isolated from the accepted main
+  search and first wins an equal-work plateau comparison on multiple sources.
+
+### EXP-003: Interleaved focused temporal reconstruction
+
+- **Purpose:** focus temporal reconstruction on the currently dominant temporal
+  violation family during the main search.
+- **Candidate:** `v2.multistart-circadian-focused-reconstruction.1`.
+- **Control:** `v2.multistart-circadian-reconstruction.1`.
+- **Evidence:** same-seed candidate Runs 241-242 finished at 1,106,100 and
+  819,100. Same-seed controls Runs 233-234 finished at 755,100 and 757,200.
+  Initial schedules matched their corresponding controls.
+- **Decision:** **Exclude.** Interleaving the focused repair displaced more
+  productive main-search work and regressed both seeds.
+- **Revisit only if:** the repair can run without changing the accepted search
+  trajectory before a bounded, separately measured activation point.
+
+### EXP-004: Terminal-only temporal reconstruction
+
+- **Purpose:** preserve the accepted main search and apply temporal repair only
+  in a terminal window.
+- **Candidate:** `v2.multistart-circadian-terminal-reconstruction.1`.
+- **Control:** `v2.multistart-circadian-reconstruction.1`.
+- **Evidence:** same-seed Runs 243-244 finished at 738,000 and 735,200 versus
+  controls 233-234 at 755,100 and 757,200. Telemetry showed no attributable
+  accepted penalty reduction from the terminal feature; the final differences
+  were ordinary search-path variation rather than demonstrated feature value.
+- **Decision:** **Exclude.** A feature that did not activate successfully or
+  contribute an accepted reduction adds complexity without evidence of benefit.
+- **Revisit only if:** a rollback-only diagnostic demonstrates accepted,
+  authoritative reductions on more than one mature source before full runs.
+
+### EXP-005: Expand the Fresh Fill constructor race from 6 to 12
+
+- **Purpose:** improve the starting schedule by evaluating twice as many
+  deterministic constructors.
+- **Candidate:** `v2.multistart12-circadian-reconstruction.1`.
+- **Control:** the accepted six-candidate multistart constructor.
+- **Evidence:** for seed 5295643857808957442, expanded Runs 245 and 247 finished
+  at 926,100 and 997,100 versus six-candidate Runs 233 and 243 at 755,100 and
+  738,000. For seed 6850662364164158955, expanded Runs 246 and 248 finished at
+  795,100 and 919,000 versus Runs 234 and 244 at 757,200 and 735,200. Repeated
+  expanded runs selected the same initial candidate but did not recover the
+  outcome gap.
+- **Decision:** **Exclude.** More constructors are not harmful by definition,
+  but selecting the lowest initial total from 12 was a poor predictor of the
+  best 120-minute endpoint and added about 50 seconds of setup.
+- **Revisit only if:** candidate selection uses a prospectively validated
+  predictor of post-search quality rather than initial total alone.
+
+### EXP-006: Component-aware constructor challenger selection
+
+- **Purpose:** select a constructor using the composition and persistence of
+  penalty families instead of only the lowest initial total.
+- **Candidate:** rollback-only candidate-selection pilots, including the
+  candidate-7 and candidate-10 component-aware challengers.
+- **Control:** the incumbent selected from the first six constructors.
+- **Evidence:** 60-transition screening and 700-transition challenger pilots
+  did not reliably identify a challenger that beat the six-candidate incumbent
+  across both established seeds. Penalty-component persistence was informative
+  diagnostically but was not a reliable selection rule.
+- **Decision:** **Exclude.** Do not implement the pilot heuristic.
+- **Revisit only if:** a predictor is trained or derived from a broader set of
+  schedule blocks and validated out-of-sample before it controls selection.
+
+### EXP-007: Always-on coordinated/coupled shift repair
+
+- **Purpose:** solve interacting penalty families through coordinated
+  multi-assignment repair rather than independent moves.
+- **Candidate:** the first
+  `v2.multistart-circadian-weekend-spread-coupled.1` placement.
+- **Control:** `v2.multistart-circadian-weekend-spread.1`.
+- **Evidence:** same-seed candidate Runs 255-256 finished at 838,300 and 632,100
+  versus accepted Runs 249-250 at 650,300 and 639,100. The first seed regressed
+  by 188,000 and the second improved by only 7,000.
+- **Decision:** **Exclude.** The benefit did not repeat and the regression was
+  material.
+- **Revisit only if:** coordinated repair is proven first in rollback-only
+  equal-work tests and cannot displace the accepted structural repair path.
+
+### EXP-008: Coupled shift repair as fallback only
+
+- **Purpose:** preserve the normal structural repair first and invoke the
+  coordinated repair only after an unaccepted normal repair.
+- **Candidate:** fallback-only placement under the coupled revision.
+- **Control:** `v2.multistart-circadian-weekend-spread.1`.
+- **Evidence:** same-seed Runs 257-258 finished at 844,300 and 692,200 versus
+  accepted Runs 249-250 at 650,300 and 639,100.
+- **Decision:** **Exclude.** Fallback placement still failed to preserve the
+  accepted Fresh Fill trajectory on either seed.
+- **Revisit only if:** the fallback is observational only until it demonstrates
+  an authoritative improvement, without consuming or changing the main search.
+
+### EXP-009: Reuse authoritative validation results
+
+- **Purpose:** remove duplicate authoritative reporting/validation work without
+  changing scoring.
+- **Candidate:**
+  `v2.multistart-circadian-weekend-spread-validation-reuse.1`.
+- **Control:** `v2.multistart-circadian-weekend-spread.1`.
+- **Evidence:** same-seed candidate Runs 259-260 finished at 712,000 and 857,200;
+  controls Runs 261-262 finished at 802,000 and 716,300. One seed improved and
+  one materially regressed. Controlled telemetry did not establish a repeatable
+  end-to-end throughput or quality benefit.
+- **Decision:** **Exclude.** Local duplicate-work reduction did not translate
+  into reliable complete-run value.
+- **Revisit only if:** exact path parity is maintained and end-to-end savings
+  repeat across multiple same-seed sources.
+
+### EXP-010: Aggregate-dominant structural targeting
+
+- **Purpose:** choose structural repair targets from the largest aggregate
+  remaining penalty family.
+- **Candidate:** rollback-only dominant-focus pilot.
+- **Control:** accepted weekend-spread checkpoint.
+- **Evidence:** equal-work plateau diagnostics did not establish a repeatable
+  improvement. Activation was either absent or failed to improve the controlled
+  endpoint sufficiently to justify full Fresh Fill testing.
+- **Decision:** **Exclude.** The targeting rule was too dependent on the current
+  block's penalty composition.
+- **Revisit only if:** the rule is based on normalized opportunity and expected
+  reduction rather than raw aggregate penalty, and wins on dissimilar blocks.
+
+### EXP-011: Spread-guided diversification
+
+- **Purpose:** permit bounded score-neutral or temporarily worse diversification
+  moves that improve weekend-spread priority and may unlock later reductions.
+- **Candidate:**
+  `v2.multistart-circadian-weekend-spread-guided-diversification.1`.
+- **Control:** `v2.multistart-circadian-weekend-spread.1`.
+- **Evidence:** same-seed candidate Runs 265-266 finished at 661,300 and 608,100
+  versus accepted Runs 249-250 at 650,300 and 639,100. One seed regressed by
+  11,000 and one improved by 31,000. The result was mixed and the policy was
+  narrowly tied to the tested block's weekend composition.
+- **Decision:** **Exclude.** No repeatable, generalizable advantage was shown.
+- **Revisit only if:** the diversification objective is schedule-agnostic and
+  repeats on multiple organizations or constraint profiles.
+
+### EXP-012: Cache selected-physician fallback scoring context
+
+- **Purpose:** avoid rebuilding invariant instance lookup, total night/weekend
+  counts, and repeated current-state selected-physician scores for exact
+  fallback candidates.
+- **Candidate:**
+  `v2.multistart-circadian-weekend-spread-fallback-score-context.1`.
+- **Control:**
+  `v2.multistart-circadian-weekend-spread-dynamic-portfolio.1`.
+- **Correctness evidence:** all 671 scheduling tests passed. Deterministic
+  samples preserved exact scores, evaluations, accepted transitions,
+  fingerprints, and operation-chain digests. The targeted scoring function was
+  about 22% faster in direct profiling.
+- **Production-path evidence:** two order-balanced 60-transition Run 249 pairs
+  showed the candidate about 2.6% faster with identical 650,300 endpoints and
+  chains. Two Run 250 pairs followed nondeterministic structural paths; their
+  candidate mean was about 4.1% slower. Across all four mature production-path
+  comparisons, the candidate was approximately 0.5% slower overall. The Fresh
+  Fill opening smoke was also slower and produced no score difference. Run 250
+  controls produced both 639,100 and 625,100, while both candidates produced
+  639,100; structural nondeterminism prevents causal attribution but supplies no
+  candidate quality benefit.
+- **Decision:** **Exclude.** The local micro-optimization did not produce a
+  repeatable end-to-end efficiency or penalty improvement.
+- **Revisit only if:** profiling on a future architecture again shows this
+  fallback scorer is a dominant cost and an end-to-end, order-balanced test
+  demonstrates at least a 3% complete-run gain without quality regression.
+
+## Required update rule
+
+Every optimizer experiment must update this ledger before its branch or
+worktree is discarded, promoted, or merged. Rejected code does not need to stay
+in the revision registry, but its revision name, evidence, and revisit condition
+must remain here.
