@@ -286,6 +286,38 @@ for the experiments below is `score.2026-10-17.1` unless stated otherwise.
   quality within the current budget, demonstrated by exact replay parity and
   no fixed-work score or throughput regression on multiple schedule types.
 
+### EXP-014: Explicit lexicographic structural diversification
+
+- **Purpose:** encode structural diversification directly by preserving the
+  modeled scheduling penalty as the primary CP-SAT objective and maximizing
+  assignment distance only among equal-primary solutions, instead of relying
+  on small random signed tie weights and parallel-worker timing.
+- **Candidate:**
+  `v2.multistart-circadian-weekend-spread-lexdiv.1`.
+- **Control:**
+  `v2.multistart-circadian-weekend-spread-dynamic-portfolio.1`.
+- **Correctness evidence:** focused tests proved that the candidate selects the
+  maximum bounded reassignment on an equal-score two-user neighborhood while
+  preserving the official score, and that the candidate revision inherits the
+  accepted checkpoint features.
+- **Production-path evidence:** rollback-only, same-source, same-seed,
+  60-transition comparisons were run from mature Lowcountry Runs 249 and 250.
+  Every candidate and control completed 111,953,056 evaluations, accepted 58
+  transitions, retained zero hard penalties, and ended at its unchanged source
+  score (650,300 for Run 249 and 639,100 for Run 250). Both controls already
+  produced the maximum allowed 24-assignment, score-neutral structural patch,
+  so the candidate did not increase effective diversification. Candidate wall
+  time totaled 470.24 seconds versus 458.87 seconds for controls, approximately
+  2.5% slower, with no penalty or time-to-penalty benefit.
+- **Decision:** **Exclude.** The accepted parallel solver already supplies the
+  maximum bounded structural distance on both tested sources. Formalizing that
+  distance added objective complexity without changing useful work or final
+  score and modestly worsened efficiency. Longer runs would compare stochastic
+  downstream paths rather than validate the proposed mechanism.
+- **Revisit only if:** a future structural solver fails to produce adequate
+  assignment distance, or a secondary objective targets a prospectively
+  validated measure of escape quality rather than raw reassignment count.
+
 ## Required update rule
 
 Every optimizer experiment must update this ledger before its branch or
