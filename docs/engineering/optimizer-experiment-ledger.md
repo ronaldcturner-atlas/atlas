@@ -253,6 +253,39 @@ for the experiments below is `score.2026-10-17.1` unless stated otherwise.
   fallback scorer is a dominant cost and an end-to-end, order-balanced test
   demonstrates at least a 3% complete-run gain without quality regression.
 
+### EXP-013: Deterministic structural CP-SAT search
+
+- **Purpose:** make same-source, same-seed optimizer replays reproducible after
+  structural reconstruction activates.
+- **Candidate:**
+  `v2.multistart-circadian-weekend-spread-deterministic.1`, tested first with
+  one CP-SAT worker and then with OR-Tools deterministic interleaved parallel
+  search using eight workers.
+- **Control:**
+  `v2.multistart-circadian-weekend-spread-dynamic-portfolio.1`.
+- **Causal evidence:** two rollback-only 40-transition controls from Run 250
+  reached the identical structural input fingerprint
+  `3e93fec3d3aaecd1347157eb5ee43d21`, selected the same night-family violation,
+  and used the same random seed, but the eight-worker, wall-clock-bounded
+  CP-SAT solve returned different feasible patches with assignment distances
+  23 and 24. This explains the previously observed same-seed operation-chain
+  and endpoint divergence: parallel workers race to different feasible
+  solutions before the time limit.
+- **Candidate evidence:** one-worker search was reproducible but returned the
+  unchanged schedule within the existing budget. Two eight-worker deterministic
+  interleaved replays were exactly reproducible (identical chain digest
+  `f16cd44042ab1b68518bef5f56f52f91eb886e2bdfa28ea268788d5f23030d82`,
+  evaluations, and 639,100 endpoint), but both again returned assignment
+  distance 0. Increasing the structural allowance from 8 to 20 seconds still
+  returned the same no-op and endpoint while increasing elapsed work.
+- **Decision:** **Exclude.** Determinism was achieved only by suppressing the
+  useful structural diversification produced by the accepted solver. It did
+  not improve score or efficiency and therefore fails the inclusion gate.
+- **Revisit only if:** a future OR-Tools version or a deterministic
+  solution-selection layer can preserve multiple-worker structural patch
+  quality within the current budget, demonstrated by exact replay parity and
+  no fixed-work score or throughput regression on multiple schedule types.
+
 ## Required update rule
 
 Every optimizer experiment must update this ledger before its branch or
