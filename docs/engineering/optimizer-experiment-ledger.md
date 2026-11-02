@@ -52,6 +52,9 @@ for the experiments below is `score.2026-10-17.1` unless stated otherwise.
 | EXP-010 | Aggregate-dominant structural targeting | Exclude | Controlled plateau pilot did not establish repeatable improvement |
 | EXP-011 | Spread-guided diversification | Exclude | Mixed same-seed results; no generalizable quality advantage |
 | EXP-012 | Cache selected-physician fallback scoring context | Exclude | Micro-optimization did not improve complete production-path efficiency |
+| EXP-013 | Deterministic structural CP-SAT search | Exclude | Reproducibility suppressed useful structural diversification |
+| EXP-014 | Explicit lexicographic structural diversification | Exclude | Added objective cost without changing effective diversification |
+| EXP-015 | Compatible improving-swap batches | Exclude | 33–50% slower with no repeatable endpoint benefit |
 
 ## Detailed records
 
@@ -317,6 +320,45 @@ for the experiments below is `score.2026-10-17.1` unless stated otherwise.
 - **Revisit only if:** a future structural solver fails to produce adequate
   assignment distance, or a secondary objective targets a prospectively
   validated measure of escape quality rather than raw reassignment count.
+
+### EXP-015: Compatible improving-swap batches
+
+- **Purpose:** amortize preparation and authoritative transition-validation
+  cost by committing up to four pair swaps from one vectorized neighborhood.
+  Candidate swaps could not share a shift instance or physician, and the
+  accepted control path remained available as a fallback.
+- **Candidate:** temporary, revision-gated
+  `v2.multistart-circadian-weekend-spread-batched-transitions.1`.
+- **Control:**
+  `v2.multistart-circadian-weekend-spread-dynamic-portfolio.1`.
+- **Correctness evidence:** 83 focused optimizer-v2 tests passed. Periodic
+  authoritative checkpoints found no compiled-delta divergence or hard-invalid
+  batch. The first implementation authoritatively rescored every combined
+  state; the refined implementation used additive compiled deltas for
+  physician- and shift-disjoint swaps and retained the existing authoritative
+  checkpoint interval.
+- **Production-path evidence:** two order-balanced, rollback-only
+  40-neighborhood comparisons used mature Lowcountry Run 249 and seed
+  `2336194379415779356`. In the first comparison, control finished in 180.77
+  seconds at 650,300; the full-rescore candidate finished in 271.91 seconds at
+  648,300, approximately 50% slower for a non-repeatable 2,000 endpoint
+  difference. In the refined comparison, candidate finished in 246.25 seconds
+  at 650,300 while control finished in 184.96 seconds at 650,300, approximately
+  33% slower with no score benefit. The refined candidate accepted six batches
+  containing 18 swaps, but caused five restarts versus three for control and
+  spent 130.96 seconds in authoritative validation versus 82.88 seconds. The
+  first pair showed the same mechanism: six versus three restarts and 148.36
+  versus 78.33 validation seconds. Batch reductions were subsequently lost
+  through the altered diversification/restart trajectory.
+- **Decision:** **Exclude.** Combining locally compatible improving moves did
+  not amortize complete production-path cost. It changed the search trajectory,
+  increased validation and structural-restart work, and produced no repeatable
+  time-to-penalty or endpoint improvement. The causal gate failed, so testing
+  another source or running full Fresh Fills would only spend more time.
+- **Revisit only if:** a future engine can apply multiple moves while preserving
+  controller/restart semantics and demonstrates at least a 10% end-to-end
+  time-to-matched-score improvement, with checkpoint parity and no penalty
+  regression, in a bounded pilot before any full run.
 
 ## Required update rule
 
