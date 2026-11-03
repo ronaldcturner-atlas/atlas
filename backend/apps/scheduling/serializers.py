@@ -121,8 +121,14 @@ class ShiftTemplateSerializer(serializers.ModelSerializer):
             'night_shift',
             'default_staffing_count',
             'active',
+            'is_one_off',
+            'source_template',
         ]
-        read_only_fields = ['id', 'domain_name', 'region', 'region_name', 'organization', 'organization_name', 'facility_name', 'facility_sort_order', 'name']
+        read_only_fields = [
+            'id', 'domain_name', 'region', 'region_name', 'organization',
+            'organization_name', 'facility_name', 'facility_sort_order', 'name',
+            'is_one_off', 'source_template',
+        ]
 
     def _format_template_time(self, time_value):
         hour_24 = time_value.hour

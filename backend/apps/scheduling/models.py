@@ -93,6 +93,14 @@ class ShiftTemplate(models.Model):
     night_shift = models.BooleanField(default=False)
     default_staffing_count = models.PositiveIntegerField(default=1)
     active = models.BooleanField(default=True)
+    is_one_off = models.BooleanField(default=False, db_index=True)
+    source_template = models.ForeignKey(
+        'self',
+        on_delete=models.SET_NULL,
+        related_name='one_off_copies',
+        null=True,
+        blank=True,
+    )
 
     def generated_name(self):
         return f"{self.facility.short_name} {_format_template_time(self.start_time)}-{_format_template_time(self.end_time)}"

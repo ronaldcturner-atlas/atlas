@@ -136,6 +136,7 @@ select option:checked{
 .schedule-shift-actions{display:grid;gap:7px;padding-top:10px;border-top:1px solid rgba(255,255,255,.09)}
 .schedule-shift-actions>strong{font-size:12px}.schedule-shift-actions>div{display:flex;gap:6px;flex-wrap:wrap}
 .schedule-shift-actions button{padding:6px 9px;border:1px solid rgba(255,255,255,.14);border-radius:6px;background:rgba(255,255,255,.06);color:var(--sidebar-fg);cursor:pointer}
+.schedule-delete-shift-action small{color:var(--muted);font-size:11px}.schedule-delete-shift-action button.danger{border-color:#dc2626;background:#7f1d1d;color:#fff;font-weight:700}.schedule-delete-shift-action button.danger:hover:not(:disabled){background:#991b1b}
 .schedule-shift-actions select,.schedule-shift-actions input{width:100%;height:34px}
 .shift-trade-modal{max-width:680px;max-height:calc(100vh - 32px);display:flex;flex-direction:column;overflow:hidden}.trade-policy{display:flex;align-items:center;gap:8px;margin-bottom:12px;padding:9px;border-radius:7px;background:rgba(255,255,255,.04);font-size:13px}
 .trade-request-list{min-height:0;display:grid;gap:8px;max-height:55vh;overflow:auto}.trade-request-card{display:grid;gap:5px;padding:10px;border:1px solid rgba(255,255,255,.1);border-radius:8px}.trade-request-card span{font-size:12px;color:var(--muted)}.trade-request-card .trade-request-note{padding:6px 8px;border-left:3px solid #f0b429;background:rgba(240,180,41,.1);color:var(--text)}.trade-request-card>div{display:flex;gap:6px}.trade-request-card button{padding:5px 8px}
@@ -214,6 +215,23 @@ select option:checked{
 .schedule-shift-modal .detail-row{font-size:13px}
 .schedule-shift-modal .schedule-shift-actions{gap:5px;padding-top:8px}
 .schedule-shift-modal .shift-modal-actions{flex:0 0 auto;padding-top:10px}
+.schedule-add-shift-button{border-color:#4338ca!important;background:#4f46e5!important;color:#fff!important;font-weight:700}
+.add-shift-modal{width:min(650px,calc(100vw - 28px));max-width:650px;max-height:calc(100vh - 28px);display:flex;flex-direction:column;overflow:hidden}
+.add-shift-modal .shift-modal-header p{margin:-9px 0 13px;color:var(--muted);font-size:12px}
+.add-shift-modal .shift-modal-body{min-height:0;gap:10px;margin-bottom:12px;overflow-y:auto}
+.add-shift-modal .shift-modal-body>label,.add-shift-primary-grid label,.add-shift-detail-grid label{display:grid;gap:4px;color:var(--muted);font-size:12px}
+.add-shift-modal select,.add-shift-modal input[type="date"],.add-shift-modal input[type="time"],.add-shift-modal input[type="number"]{width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid var(--border);border-radius:7px;background:#fff;color:#111;font:inherit}
+.add-shift-fixed-value{display:flex;align-items:center;min-height:34px;box-sizing:border-box;padding:7px 9px;border:1px solid var(--border);border-radius:7px;background:#f8fafc;color:#334155;font-size:13px}
+.add-shift-modal small{color:var(--muted)}
+.add-shift-primary-grid{display:grid;grid-template-columns:minmax(0,1fr) 155px;gap:10px}
+.add-shift-source-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.add-shift-source-options button{padding:7px 9px;border:1px solid var(--border);border-radius:7px;background:transparent;color:inherit;cursor:pointer}
+.add-shift-source-options button.selected{border-color:#4f46e5;background:#4f46e5;color:#fff;font-weight:700}
+.add-shift-detail-grid{display:grid;grid-template-columns:minmax(180px,1fr) 105px 105px 80px;gap:8px;align-items:end}
+.add-shift-toggles{display:flex;align-items:center;gap:20px;padding:2px 0}
+.add-shift-toggles label{display:flex;align-items:center;gap:7px;font-size:12px}
+.add-shift-modal .shift-modal-actions{flex:0 0 auto;gap:8px}
+@media(max-width:680px){.add-shift-primary-grid,.add-shift-detail-grid{grid-template-columns:1fr 1fr}.add-shift-detail-grid label:first-child{grid-column:1/-1}.add-shift-source-options{grid-template-columns:1fr}.add-shift-modal{max-height:calc(100vh - 16px);padding:14px}}
 .calendar-comment-modal{max-width:430px}
 .calendar-comment-modal .shift-modal-header{display:grid;gap:2px;margin-bottom:10px}.calendar-comment-modal .shift-modal-header h2{margin:0}.calendar-comment-modal .shift-modal-header small{color:var(--muted)}
 .calendar-comment-modal .shift-modal-body{gap:9px;margin-bottom:12px}.calendar-comment-modal .shift-modal-body label{display:grid;gap:4px;color:var(--muted);font-size:12px}.calendar-comment-modal input,.calendar-comment-modal textarea{width:100%;padding:8px;border:1px solid var(--border);border-radius:7px;background:#fff;color:#111;font:inherit}.calendar-comment-modal textarea{min-height:110px;resize:vertical}
@@ -1575,6 +1593,7 @@ select option {
 .schedule-light-theme .shift-modal{border-color:#cbd5e1;background:#fff;color:#172033;box-shadow:0 22px 60px rgba(15,23,42,.24)}
 .schedule-light-theme .shift-modal-actions button,
 .schedule-light-theme .schedule-shift-actions button{border:1px solid #cbd5e1;background:#f8fafc;color:#334155}
+.schedule-light-theme .schedule-delete-shift-action button.danger{border-color:#b91c1c;background:#b91c1c;color:#fff}.schedule-light-theme .schedule-delete-shift-action button.danger:hover:not(:disabled){background:#991b1b;color:#fff}
 .schedule-light-theme .shift-modal-actions button:hover,
 .schedule-light-theme .schedule-shift-actions button:hover{background:#eef2ff}
 .schedule-light-theme .schedule-shift-actions,

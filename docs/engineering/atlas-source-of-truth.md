@@ -182,6 +182,16 @@ Backdate Shifts is an administrator/scheduler workflow for targeted corrections 
 
 If the scheduler needs substantial restructuring, the established workflow is to unpublish the schedule, return it to `BUILD`, and use the optimizer rather than forcing the change through Backdate Shifts.
 
+### Add Shift
+
+Add Shift is a permission-controlled scheduler action on the authoritative live published schedule. It creates exactly one dated Shift occurrence from an active Shift Template, an archived/disabled Shift Template, or compact custom one-off details. Using an archived template never reactivates or alters that template. A custom one-off does not become an ordinary reusable Shift Builder template.
+
+The scheduler selects the Domain and date, may retain or adjust the source times and staffing, explicitly designates night and weekend status, and either leaves the occurrence open or assigns one clinically active Domain user. Assignment still enforces the ordinary Facility, eligibility, rest, and overlap safeguards, including explicit conflict confirmation where authorized. The resulting occurrence and any assignment are locked into the current authoritative published Run. Required staffing beyond an immediate assignment remains open.
+
+Add Shift changes the Live Schedule only. It must not rewrite the virgin Original Published Schedule snapshot. The dated occurrence is included in Schedule and Stats; Stats uses its actual start/end duration and explicit night designation. Atlas may use a hidden inactive one-off Shift Template record to preserve the existing dated-shift data model, but that internal record is excluded from all ordinary Shift Builder lists and workflows. All Add Shift actions are auditable.
+
+A scheduler with published-assignment permission may also delete one selected dated occurrence from the Live Schedule. Deletion suppresses that occurrence, including all of its split portions, from the authoritative published Run without deleting or modifying its underlying active, archived, or internal one-off Shift Template and without changing the virgin Original Published Schedule. Its live assignments and postings cease to apply, related pending trades are cancelled with an explanatory reason, and the action is audited. The UI must require explicit confirmation and clearly state that only the dated occurrence—not the Shift Template—is affected.
+
 ## Schedule Build Workspace
 
 ### Settled purpose

@@ -47,6 +47,26 @@ type FacilityOption = {
   color: string
 }
 
+type AddShiftTemplate = {
+  id: number
+  name: string
+  facility: number
+  facility_name: string
+  start_time: string
+  end_time: string
+  night_shift: boolean
+  weekend_days: string[]
+  default_staffing_count: number
+}
+
+type AddShiftContext = {
+  domain: { id: number; name: string }
+  active_templates: AddShiftTemplate[]
+  archived_templates: AddShiftTemplate[]
+  facilities: Array<{ id: number; name: string; short_name: string; timezone: string }>
+  physicians: Array<{ id: number; name: string }>
+}
+
 type RequestBlockReminder = {
   id: number
   name: string
@@ -264,6 +284,20 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
   const [actualEndTime, setActualEndTime] = useState('')
   const [isMutating, setIsMutating] = useState(false)
   const [localRefreshToken, setLocalRefreshToken] = useState(0)
+  const [showAddShift, setShowAddShift] = useState(false)
+  const [addShiftContext, setAddShiftContext] = useState<AddShiftContext | null>(null)
+  const [addShiftDomainId, setAddShiftDomainId] = useState<number | ''>('')
+  const [addShiftSource, setAddShiftSource] = useState<'ACTIVE_TEMPLATE' | 'ARCHIVED_TEMPLATE' | 'CUSTOM'>('ACTIVE_TEMPLATE')
+  const [addShiftTemplateId, setAddShiftTemplateId] = useState<number | ''>('')
+  const [addShiftDate, setAddShiftDate] = useState('')
+  const [addShiftFacilityId, setAddShiftFacilityId] = useState<number | ''>('')
+  const [addShiftStart, setAddShiftStart] = useState('07:00')
+  const [addShiftEnd, setAddShiftEnd] = useState('19:00')
+  const [addShiftStaffing, setAddShiftStaffing] = useState('1')
+  const [addShiftNight, setAddShiftNight] = useState(false)
+  const [addShiftWeekend, setAddShiftWeekend] = useState(false)
+  const [addShiftPhysicianId, setAddShiftPhysicianId] = useState<number | ''>('')
+  const [isLoadingAddShift, setIsLoadingAddShift] = useState(false)
 
   // Fetch shifts from API
   useEffect(() => {
@@ -453,6 +487,15 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
     ?? exactNamePhysician?.id
     ?? (lastNameMatches.length === 1 ? lastNameMatches[0].id : null)
   const canManage = !forceUserView && Boolean(user?.can_manage_schedules)
+  const addShiftDomains = domainsForRegion.filter((domain) => {
+    if (forceUserView) return false
+    if (user?.is_org_admin) return true
+    return Boolean(user?.domain_access.some((access) => (
+      access.active
+      && access.domain_id === domain.id
+      && access.permissions.includes('manage_published_assignments')
+    )))
+  })
   const selectedShiftPermissions = new Set(
     user?.domain_access.find((access) => (
       access.active && access.domain_id === selectedShift?.domainId
@@ -860,6 +903,103 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
     }
   }
 
+  const currentMonthDateValue = () => {
+    const candidate = new Date()
+    const date = candidate.getFullYear() === viewDate.getFullYear() && candidate.getMonth() === viewDate.getMonth()
+      ? candidate
+      : viewDate
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+  }
+
+  const applyAddShiftTemplate = (template: AddShiftTemplate | undefined, dateValue = addShiftDate) => {
+    if (!template) return
+    setAddShiftTemplateId(template.id)
+    setAddShiftFacilityId(template.facility)
+    setAddShiftStart(template.start_time.slice(0, 5))
+    setAddShiftEnd(template.end_time.slice(0, 5))
+    setAddShiftStaffing(String(template.default_staffing_count))
+    setAddShiftNight(template.night_shift)
+    if (dateValue) {
+      const weekday = new Date(`${dateValue}T12:00:00`).toLocaleDateString('en-US', { weekday: 'long' })
+      setAddShiftWeekend(template.weekend_days.includes(weekday))
+    }
+  }
+
+  const loadAddShiftContext = async (domainId: number, source = addShiftSource, dateValue = addShiftDate) => {
+    try {
+      setIsLoadingAddShift(true)
+      setLoadError(null)
+      const response = await fetch(`${API_BASE}/published-schedule/add-shift/?domain_id=${domainId}`, {
+        credentials: 'include', cache: 'no-store',
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.detail ?? 'Unable to load Add Shift options.')
+      setAddShiftContext(data)
+      const templates = source === 'ARCHIVED_TEMPLATE' ? data.archived_templates : data.active_templates
+      setAddShiftTemplateId('')
+      if (source !== 'CUSTOM') applyAddShiftTemplate(templates[0], dateValue)
+      else if (data.facilities[0]) setAddShiftFacilityId(data.facilities[0].id)
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to load Add Shift options.')
+      setShowAddShift(false)
+    } finally {
+      setIsLoadingAddShift(false)
+    }
+  }
+
+  const openAddShift = () => {
+    const preferredDomain = addShiftDomains.find((domain) => selectedDomainSet.has(domain.id)) ?? addShiftDomains[0]
+    if (!preferredDomain) return
+    const dateValue = currentMonthDateValue()
+    setAddShiftDate(dateValue)
+    setAddShiftDomainId(preferredDomain.id)
+    setAddShiftSource('ACTIVE_TEMPLATE')
+    setAddShiftPhysicianId('')
+    setShowAddShift(true)
+    void loadAddShiftContext(preferredDomain.id, 'ACTIVE_TEMPLATE', dateValue)
+  }
+
+  const saveAddShift = async (force = false) => {
+    if (!addShiftDomainId || !addShiftDate) return
+    try {
+      setIsMutating(true)
+      setLoadError(null)
+      const response = await fetch(`${API_BASE}/published-schedule/add-shift/`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domain_id: addShiftDomainId,
+          date: addShiftDate,
+          source_type: addShiftSource,
+          shift_template_id: addShiftSource === 'CUSTOM' ? null : addShiftTemplateId,
+          facility_id: addShiftSource === 'CUSTOM' ? addShiftFacilityId : null,
+          start_time: addShiftStart,
+          end_time: addShiftEnd,
+          required_staffing: Number(addShiftStaffing),
+          night_shift: addShiftNight,
+          weekend_shift: addShiftWeekend,
+          physician_id: addShiftPhysicianId || null,
+          force,
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (response.status === 409 && data.requires_confirmation && !force) {
+        if (window.confirm(data.detail ?? 'This creates a schedule conflict. Proceed anyway?')) {
+          await saveAddShift(true)
+        }
+        return
+      }
+      if (!response.ok) throw new Error(data.detail ?? 'Unable to add the shift.')
+      setShowAddShift(false)
+      setLocalRefreshToken((current) => current + 1)
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to add the shift.')
+    } finally {
+      setIsMutating(false)
+    }
+  }
+
   const openTradeRequests = () => {
     setShowTrades(true)
     if (!hasUnseenIncoming) return
@@ -878,6 +1018,13 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
       setLoadError(error instanceof Error ? error.message : 'Unable to mark trade requests as viewed.')
       setLocalRefreshToken((current) => current + 1)
     })
+  }
+
+  const deleteSelectedShift = () => {
+    if (!selectedShift || !window.confirm(
+      'Delete this dated shift from the live schedule? Its Shift Template will not be changed. Any assignments, postings, and pending trades for this occurrence will be removed from the live schedule.',
+    )) return
+    void mutate(`shift-instances/${selectedShift.instanceId}/delete/`, {}, 'DELETE')
   }
 
   const allRegionDomainsSelected = domainsForRegion.length > 0
@@ -1006,6 +1153,11 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
           </div>
         </div>
         <div className="schedule-toolbar">
+          {addShiftDomains.length > 0 && (
+            <button type="button" className="schedule-add-shift-button" onClick={openAddShift}>
+              Add Shift
+            </button>
+          )}
           <button
             type="button"
             className={`trade-center-button${hasUnseenIncoming ? ' trade-center-button-unseen' : ''}`}
@@ -1157,6 +1309,148 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
                 ? 'No shifts scheduled'
                 : 'No scheduled shifts for the selected physicians'
           }</div>
+        </div>
+      )}
+
+      {showAddShift && (
+        <div className="shift-modal-overlay" onClick={() => setShowAddShift(false)}>
+          <div className="shift-modal add-shift-modal" onClick={(event) => event.stopPropagation()}>
+            <div className="shift-modal-header">
+              <h2>Add Shift</h2>
+              <p>Add one dated shift to the live published schedule. The original published snapshot remains unchanged.</p>
+            </div>
+            <div className="shift-modal-body">
+              <div className="add-shift-primary-grid">
+                <label>
+                  Domain
+                  <select
+                    value={addShiftDomainId}
+                    onChange={(event) => {
+                      const domainId = Number(event.target.value)
+                      setAddShiftDomainId(domainId)
+                      void loadAddShiftContext(domainId)
+                    }}
+                  >
+                    {addShiftDomains.map((domain) => <option key={domain.id} value={domain.id}>{domain.name}</option>)}
+                  </select>
+                </label>
+                <label>
+                  Date
+                  <input
+                    type="date"
+                    value={addShiftDate}
+                    onChange={(event) => {
+                      const dateValue = event.target.value
+                      setAddShiftDate(dateValue)
+                      if (addShiftSource !== 'CUSTOM') {
+                        const templates = addShiftSource === 'ARCHIVED_TEMPLATE'
+                          ? addShiftContext?.archived_templates
+                          : addShiftContext?.active_templates
+                        applyAddShiftTemplate(templates?.find((template) => template.id === addShiftTemplateId), dateValue)
+                      }
+                    }}
+                  />
+                </label>
+              </div>
+
+              <div className="add-shift-source-options" role="group" aria-label="Shift source">
+                {([
+                  ['ACTIVE_TEMPLATE', 'Active shift'],
+                  ['ARCHIVED_TEMPLATE', 'Archived shift'],
+                  ['CUSTOM', 'Custom one-off'],
+                ] as const).map(([value, label]) => (
+                  <button
+                    type="button"
+                    key={value}
+                    className={addShiftSource === value ? 'selected' : ''}
+                    onClick={() => {
+                      setAddShiftSource(value)
+                      setAddShiftTemplateId('')
+                      if (value === 'CUSTOM') {
+                        if (addShiftContext?.facilities[0]) setAddShiftFacilityId(addShiftContext.facilities[0].id)
+                      } else {
+                        const templates = value === 'ARCHIVED_TEMPLATE'
+                          ? addShiftContext?.archived_templates
+                          : addShiftContext?.active_templates
+                        applyAddShiftTemplate(templates?.[0])
+                      }
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {addShiftSource !== 'CUSTOM' && (
+                <label>
+                  Shift
+                  <select
+                    value={addShiftTemplateId}
+                    onChange={(event) => {
+                      const templateId = Number(event.target.value)
+                      const templates = addShiftSource === 'ARCHIVED_TEMPLATE'
+                        ? addShiftContext?.archived_templates
+                        : addShiftContext?.active_templates
+                      applyAddShiftTemplate(templates?.find((template) => template.id === templateId))
+                    }}
+                  >
+                    <option value="">Choose shift</option>
+                    {(addShiftSource === 'ARCHIVED_TEMPLATE'
+                      ? addShiftContext?.archived_templates
+                      : addShiftContext?.active_templates
+                    )?.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
+                  </select>
+                  {addShiftSource === 'ARCHIVED_TEMPLATE' && <small>The original Shift Template remains archived.</small>}
+                </label>
+              )}
+
+              <div className="add-shift-detail-grid">
+                <label>
+                  Facility
+                  {addShiftSource === 'CUSTOM' ? (
+                    <select value={addShiftFacilityId} onChange={(event) => setAddShiftFacilityId(Number(event.target.value) || '')}>
+                      <option value="">Choose facility</option>
+                      {addShiftContext?.facilities.map((facility) => (
+                        <option key={facility.id} value={facility.id}>{facility.name}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <strong className="add-shift-fixed-value">
+                      {(addShiftSource === 'ARCHIVED_TEMPLATE'
+                        ? addShiftContext?.archived_templates
+                        : addShiftContext?.active_templates
+                      )?.find((template) => template.id === addShiftTemplateId)?.facility_name ?? 'Choose shift'}
+                    </strong>
+                  )}
+                </label>
+                <label>Start<input type="time" value={addShiftStart} onChange={(event) => setAddShiftStart(event.target.value)} /></label>
+                <label>End<input type="time" value={addShiftEnd} onChange={(event) => setAddShiftEnd(event.target.value)} /></label>
+                <label>Staffing<input type="number" min="1" inputMode="numeric" value={addShiftStaffing} onChange={(event) => setAddShiftStaffing(event.target.value)} /></label>
+              </div>
+
+              <div className="add-shift-toggles">
+                <label><input type="checkbox" checked={addShiftNight} onChange={(event) => setAddShiftNight(event.target.checked)} /> Night shift</label>
+                <label><input type="checkbox" checked={addShiftWeekend} onChange={(event) => setAddShiftWeekend(event.target.checked)} /> Weekend shift</label>
+              </div>
+              <label>
+                Scheduled user
+                <select value={addShiftPhysicianId} onChange={(event) => setAddShiftPhysicianId(Number(event.target.value) || '')}>
+                  <option value="">Leave open</option>
+                  {addShiftContext?.physicians.map((physician) => <option key={physician.id} value={physician.id}>{physician.name}</option>)}
+                </select>
+              </label>
+            </div>
+            <div className="shift-modal-actions">
+              <button type="button" className="secondary" onClick={() => setShowAddShift(false)}>Cancel</button>
+              <button
+                type="button"
+                disabled={isLoadingAddShift || isMutating || !addShiftDate || !addShiftFacilityId || !addShiftStart || !addShiftEnd || Number(addShiftStaffing) < 1 || (addShiftSource !== 'CUSTOM' && !addShiftTemplateId)}
+                onClick={() => void saveAddShift()}
+              >
+                {isMutating ? 'Adding…' : 'Add Shift'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1354,6 +1648,13 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
                       <div><button className="secondary" disabled={isMutating} onClick={() => setPickupConfirmation(null)}>Cancel</button><button disabled={isMutating} onClick={() => mutate(`shift-instances/${selectedShift.instanceId}/pickup/`, {})}>Confirm pickup</button></div>
                     </div>
                   ) : <button disabled={isMutating} onClick={() => setPickupConfirmation('OPEN')}>Pickup Shift</button>}
+                </div>
+              )}
+              {canManagePublishedAssignment && (
+                <div className="schedule-shift-actions schedule-delete-shift-action">
+                  <strong>Delete dated shift</strong>
+                  <small>Removes only this occurrence from the live schedule. The Shift Template is unchanged.</small>
+                  <button type="button" className="danger" disabled={isMutating} onClick={deleteSelectedShift}>Delete this shift</button>
                 </div>
               )}
               {selectedShift.assignmentId != null && pendingTrades.filter((trade) => (

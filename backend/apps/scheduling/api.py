@@ -27,7 +27,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.accounts.models import Physician
-from apps.domains.models import Domain, DomainMembership, Organization, OrganizationMembership
+from apps.domains.models import AuditEvent, Domain, DomainMembership, Organization, OrganizationMembership
 from apps.domains.permissions import (
     has_permission,
     is_clinically_active,
@@ -137,6 +137,9 @@ from .trade_lifecycle import expire_started_trade_activity, shift_has_started
 STALE_OPTIMIZER_RUN_MINUTES = 10
 BACKDATE_TRADE_CANCEL_NOTE = (
     'Cancelled because an administrator backdated a change to this shift.'
+)
+PUBLISHED_SHIFT_DELETE_TRADE_CANCEL_NOTE = (
+    'Cancelled because a scheduler deleted this dated shift occurrence.'
 )
 SHIFT_TEMPLATE_DISPLAY_ORDER = (
     'facility__sort_order',
@@ -952,6 +955,300 @@ def published_schedule(request):
     return response
 
 
+def _published_add_shift_context(domain):
+    templates = _ordered_shift_templates().filter(
+        domain=domain,
+        is_one_off=False,
+    )
+    physicians = (
+        Physician.objects.filter(
+            active=True,
+            user__is_active=True,
+            user__domain_memberships__domain=domain,
+            user__domain_memberships__active=True,
+            user__domain_memberships__clinically_active=True,
+        )
+        .select_related('user')
+        .distinct()
+        .order_by('user__last_name', 'user__first_name', 'id')
+    )
+    return {
+        'domain': {'id': domain.id, 'name': domain.name},
+        'active_templates': ShiftTemplateSerializer(
+            templates.filter(active=True), many=True,
+        ).data,
+        'archived_templates': ShiftTemplateSerializer(
+            templates.filter(active=False), many=True,
+        ).data,
+        'facilities': [
+            {
+                'id': facility.id,
+                'name': facility.name,
+                'short_name': facility.short_name,
+                'timezone': facility.timezone,
+            }
+            for facility in Facility.objects.filter(
+                region=domain.region,
+                active=True,
+            ).order_by('sort_order', 'name', 'id')
+        ],
+        'physicians': [
+            {'id': physician.id, 'name': _physician_display_name(physician)}
+            for physician in physicians
+        ],
+    }
+
+
+@api_view(['GET', 'POST'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def published_schedule_add_shift(request):
+    """Add one dated occurrence to the authoritative live published schedule."""
+    raw_domain_id = (
+        request.query_params.get('domain_id')
+        if request.method == 'GET'
+        else request.data.get('domain_id')
+    )
+    try:
+        domain_id = int(raw_domain_id)
+    except (TypeError, ValueError):
+        return Response(
+            {'detail': 'Select one Domain.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    domain = get_object_or_404(Domain.objects.select_related('region__organization'), id=domain_id, active=True)
+    if not has_permission(request.user, 'manage_published_assignments', domain=domain):
+        return Response(
+            {'detail': 'Published schedule assignment permission is required for this Domain.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    if request.method == 'GET':
+        return Response(_published_add_shift_context(domain))
+
+    try:
+        shift_date = date_type.fromisoformat(str(request.data.get('date', '')))
+    except ValueError:
+        shift_date = None
+    if shift_date is None:
+        return Response({'detail': 'Enter a valid shift date.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    block = ScheduleBlock.objects.filter(
+        domain=domain,
+        published_at__isnull=False,
+        start_date__lte=shift_date,
+        end_date__gte=shift_date,
+    ).order_by('-published_at', '-id').first()
+    if block is None:
+        return Response(
+            {'detail': 'No published schedule covers this date and Domain.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    version = (
+        ScheduleVersion.objects.filter(
+            schedule_block=block,
+            domain=domain,
+            published_optimizer_run__isnull=False,
+        )
+        .select_related('published_optimizer_run')
+        .order_by('-version_number', '-id')
+        .first()
+    )
+    if version is None:
+        version = (
+            ScheduleVersion.objects.filter(schedule_block=block, domain=domain)
+            .order_by('-version_number', '-id')
+            .first()
+        )
+    published_run = _published_run_for_version(version) if version else None
+    if version is None or published_run is None:
+        return Response(
+            {'detail': 'The published schedule does not have an authoritative Run.'},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    source_type = str(request.data.get('source_type', '')).upper()
+    if source_type not in {'ACTIVE_TEMPLATE', 'ARCHIVED_TEMPLATE', 'CUSTOM'}:
+        return Response({'detail': 'Select an active, archived, or custom shift.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    source_template = None
+    facility = None
+    if source_type in {'ACTIVE_TEMPLATE', 'ARCHIVED_TEMPLATE'}:
+        source_template = get_object_or_404(
+            ShiftTemplate.objects.select_related('facility'),
+            id=request.data.get('shift_template_id'),
+            domain=domain,
+            is_one_off=False,
+        )
+        expected_active = source_type == 'ACTIVE_TEMPLATE'
+        if source_template.active != expected_active:
+            return Response(
+                {'detail': 'The selected shift is no longer in the requested active or archived list.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+        facility = source_template.facility
+    else:
+        facility = get_object_or_404(
+            Facility,
+            id=request.data.get('facility_id'),
+            region=domain.region,
+            active=True,
+        )
+
+    def parse_clock(field_name, fallback=None):
+        raw_value = request.data.get(field_name)
+        if raw_value in (None, ''):
+            return fallback
+        try:
+            return datetime.strptime(str(raw_value), '%H:%M').time()
+        except ValueError:
+            return None
+
+    start_clock = parse_clock('start_time', source_template.start_time if source_template else None)
+    end_clock = parse_clock('end_time', source_template.end_time if source_template else None)
+    if start_clock is None or end_clock is None or start_clock == end_clock:
+        return Response(
+            {'detail': 'Enter different valid start and end times.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        required_staffing = int(request.data.get(
+            'required_staffing',
+            source_template.default_staffing_count if source_template else 1,
+        ))
+    except (TypeError, ValueError):
+        required_staffing = 0
+    if required_staffing < 1:
+        return Response(
+            {'detail': 'Required staffing must be at least 1.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    night_shift = request.data.get(
+        'night_shift', source_template.night_shift if source_template else False,
+    )
+    weekend_shift = request.data.get(
+        'weekend_shift',
+        bool(source_template and shift_date.strftime('%A') in (source_template.weekend_days or [])),
+    )
+    if type(night_shift) is not bool or type(weekend_shift) is not bool:
+        return Response(
+            {'detail': 'Night and weekend designations must be yes or no.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    physician = None
+    raw_physician_id = request.data.get('physician_id')
+    if raw_physician_id not in (None, ''):
+        physician = get_object_or_404(
+            Physician.objects.select_related('user'),
+            id=raw_physician_id,
+            active=True,
+        )
+        if not _physician_is_active_in_domain(physician, domain):
+            return Response(
+                {'detail': 'The selected user is not clinically active in this Domain.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    weekday = shift_date.strftime('%A')
+    facility_zone = _timezone_from_name(facility.timezone)
+    end_date = shift_date + timedelta(days=1) if end_clock <= start_clock else shift_date
+    start_at = datetime.combine(shift_date, start_clock, tzinfo=facility_zone)
+    end_at = datetime.combine(end_date, end_clock, tzinfo=facility_zone)
+
+    with transaction.atomic():
+        one_off_template = ShiftTemplate.objects.create(
+            domain=domain,
+            facility=facility,
+            start_time=start_clock,
+            end_time=end_clock,
+            active_days_of_week=[weekday],
+            weekend_days=[weekday] if weekend_shift else [],
+            night_shift=night_shift,
+            default_staffing_count=required_staffing,
+            active=False,
+            is_one_off=True,
+            source_template=source_template,
+        )
+        instance = ScheduleShiftInstance.objects.create(
+            schedule_version=version,
+            schedule_block=block,
+            date=shift_date,
+            shift_template=one_off_template,
+            facility=facility,
+            start_datetime=start_at,
+            end_datetime=end_at,
+            required_staffing=required_staffing,
+            status=ScheduleShiftInstance.Status.OPEN,
+            is_locked_open=True,
+            segment_start_time=start_clock,
+            segment_end_time=end_clock,
+        )
+        if physician is not None:
+            eligibility = _physician_assignment_eligibility(physician, instance)
+            if not eligibility['can_assign'] and not _force_requested(request):
+                transaction.set_rollback(True)
+                return _schedule_conflict_warning(
+                    f"{eligibility['ineligibility_reason']} Proceed anyway?"
+                )
+            ScheduleShiftAssignment.objects.create(
+                shift_instance=instance,
+                physician=physician,
+                created_by=request.user,
+                assignment_source=ScheduleShiftAssignment.AssignmentSource.MANUAL,
+                optimizer_run=published_run,
+                is_locked=True,
+            )
+        remains_open = physician is None or required_staffing > 1
+        instance.status = (
+            ScheduleShiftInstance.Status.OPEN
+            if remains_open
+            else ScheduleShiftInstance.Status.ASSIGNED
+        )
+        instance.is_locked_open = remains_open
+        instance.save(update_fields=['status', 'is_locked_open', 'updated_at'])
+        locked_ids = set(published_run.locked_open_shift_instance_ids or [])
+        if remains_open:
+            locked_ids.add(instance.id)
+        else:
+            locked_ids.discard(instance.id)
+        published_run.locked_open_shift_instance_ids = sorted(locked_ids)
+        published_run.save(update_fields=['locked_open_shift_instance_ids'])
+        AuditEvent.objects.create(
+            organization=domain.region.organization,
+            domain=domain,
+            actor=request.user,
+            target_user=physician.user if physician else None,
+            action='published_shift_added',
+            details={
+                'schedule_block_id': block.id,
+                'schedule_version_id': version.id,
+                'optimizer_run_id': published_run.id,
+                'shift_instance_id': instance.id,
+                'source_type': source_type,
+                'source_template_id': source_template.id if source_template else None,
+                'date': shift_date.isoformat(),
+                'facility_id': facility.id,
+                'start_time': start_clock.isoformat(),
+                'end_time': end_clock.isoformat(),
+                'required_staffing': required_staffing,
+                'night_shift': night_shift,
+                'weekend_shift': weekend_shift,
+                'physician_id': physician.id if physician else None,
+                'virgin_schedule_changed': False,
+            },
+        )
+
+    return Response({
+        'detail': 'One-off shift added to the live schedule.',
+        'shift_instance_id': instance.id,
+        'assignment_id': (
+            instance.assignments.filter(optimizer_run=published_run)
+            .values_list('id', flat=True).first()
+        ),
+        'is_open': remains_open,
+    }, status=status.HTTP_201_CREATED)
+
+
 def _schedule_date_comment_payload(comment):
     return {
         'id': comment.id,
@@ -1514,6 +1811,100 @@ def _published_instance_or_404(instance_id, **filters):
     ):
         raise Http404
     return instance
+
+
+@api_view(['DELETE'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def published_shift_instance_delete(request, instance_id):
+    """Remove one dated occurrence from the live schedule, never its template."""
+    instance = _published_instance_or_404(instance_id)
+    domain = instance.schedule_version.domain
+    if not has_permission(
+        request.user, 'manage_published_assignments', domain=domain,
+    ):
+        return Response(
+            {'detail': 'Published schedule assignment permission is required for this Domain.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    root_id = instance.split_parent_id or instance.id
+    with transaction.atomic():
+        root = ScheduleShiftInstance.objects.select_for_update().select_related(
+            'schedule_version__domain__region__organization',
+            'schedule_block', 'shift_template',
+        ).get(id=root_id)
+        published_run = OptimizerRun.objects.select_for_update().get(
+            id=_published_run_for_version(root.schedule_version).id,
+        )
+        occurrence_ids = list(
+            ScheduleShiftInstance.objects.filter(
+                Q(id=root.id) | Q(split_parent_id=root.id),
+            ).values_list('id', flat=True)
+        )
+        assignment_ids = list(
+            assignments_for_viewed_run(root.schedule_version, published_run)
+            .filter(shift_instance_id__in=occurrence_ids)
+            .values_list('id', flat=True)
+        )
+        trades = list(
+            ShiftTrade.objects.filter(
+                Q(offered_assignment_id__in=assignment_ids)
+                | Q(requested_assignment_id__in=assignment_ids)
+                | Q(open_shift_instance_id__in=occurrence_ids),
+                status__in=[
+                    ShiftTrade.Status.PENDING_RECIPIENT,
+                    ShiftTrade.Status.PENDING_SCHEDULER,
+                ],
+            ).select_related('requester__user')
+        )
+        trade_ids = [trade.id for trade in trades]
+        if trade_ids:
+            ShiftTrade.objects.filter(id__in=trade_ids).update(
+                status=ShiftTrade.Status.CANCELLED,
+                note=PUBLISHED_SHIFT_DELETE_TRADE_CANCEL_NOTE,
+                updated_at=timezone.now(),
+            )
+            for trade in trades:
+                ShiftTradeView.objects.filter(
+                    trade_id=trade.id,
+                    user_id=trade.requester.user_id,
+                ).delete()
+        ShiftPosting.objects.filter(assignment_id__in=assignment_ids).delete()
+
+        suppressed_ids = set(published_run.suppressed_shift_instance_ids or [])
+        suppressed_ids.update(occurrence_ids)
+        locked_ids = set(published_run.locked_open_shift_instance_ids or [])
+        locked_ids.difference_update(occurrence_ids)
+        published_run.suppressed_shift_instance_ids = sorted(suppressed_ids)
+        published_run.locked_open_shift_instance_ids = sorted(locked_ids)
+        published_run.save(update_fields=[
+            'suppressed_shift_instance_ids', 'locked_open_shift_instance_ids',
+        ])
+        AuditEvent.objects.create(
+            organization=domain.region.organization,
+            domain=domain,
+            actor=request.user,
+            action='published_shift_instance_deleted',
+            details={
+                'schedule_block_id': root.schedule_block_id,
+                'schedule_version_id': root.schedule_version_id,
+                'optimizer_run_id': published_run.id,
+                'shift_instance_id': root.id,
+                'suppressed_shift_instance_ids': sorted(occurrence_ids),
+                'shift_template_id': root.shift_template_id,
+                'shift_template_changed': False,
+                'date': root.date.isoformat(),
+                'cancelled_trade_ids': trade_ids,
+                'virgin_schedule_changed': False,
+            },
+        )
+
+    return Response({
+        'detail': 'The dated shift was removed from the live schedule.',
+        'shift_instance_id': root.id,
+        'cancelled_trade_ids': trade_ids,
+    })
 
 
 def _physician_is_active_in_domain(physician, domain):
@@ -2964,7 +3355,10 @@ def shift_templates_list_create(request):
                 {'detail': 'Shift Template access is required.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        templates = _ordered_shift_templates().filter(domain_id__in=allowed_domain_ids)
+        templates = _ordered_shift_templates().filter(
+            domain_id__in=allowed_domain_ids,
+            is_one_off=False,
+        )
 
         facility_id = request.query_params.get('facility')
         domain_id = request.query_params.get('domain')
