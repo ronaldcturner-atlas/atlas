@@ -21,7 +21,7 @@ from .models import (
     ScheduleVersion,
     ShiftTemplate,
 )
-from .schedule_import import parse_schedule_file
+from .schedule_import import OPEN_USER_VALUE, parse_schedule_file
 
 
 class SupportScheduleImportTests(TestCase):
@@ -276,6 +276,62 @@ class SupportScheduleImportTests(TestCase):
         )
         batch = ScheduleImportBatch.objects.get(id=configured['id'])
         self.assertTrue(bytes(batch.source_file).startswith(b'Work Date'))
+
+    def test_unmatched_user_mapped_open_preserves_dated_shift_as_locked_open(self):
+        content = (
+            'Work Date,Location,Shift Label,Scheduled User\n'
+            '2027-02-01,Import Hospital,IH 7a-7p,Unknown Clinician\n'
+        ).encode()
+        response = self.client.post('/api/support/schedule-import/parse/', {
+            'organization_id': self.organization.id,
+            'domain_id': self.domain.id,
+            'start_month': '2027-02',
+            'end_month': '2027-02',
+            'file': SimpleUploadedFile('published.csv', content, content_type='text/csv'),
+        })
+        self.assertEqual(response.status_code, 201, response.content)
+        batch_id = response.json()['id']
+        configured = self.client.post(
+            f'/api/support/schedule-import/{batch_id}/configure/',
+            data={
+                'column_mapping': {
+                    'date': 'Work Date', 'facility': 'Location',
+                    'shift': 'Shift Label', 'user': 'Scheduled User',
+                },
+                'value_mappings': {
+                    'facility': [{'source': 'Import Hospital', 'mapped_id': self.facility.id}],
+                    'shift': [{'source': 'IH 7a-7p', 'mapped_id': self.template.id}],
+                    'user': [{'source': 'Unknown Clinician', 'mapped_id': OPEN_USER_VALUE}],
+                },
+            },
+            content_type='application/json',
+        )
+        self.assertEqual(configured.status_code, 200, configured.content)
+        preview = configured.json()['preview']
+        self.assertFalse(preview['has_errors'])
+        self.assertEqual(preview['counts']['assignments'], 0)
+        self.assertEqual(preview['counts']['open_rows'], 1)
+
+        applied = self.client.post(
+            f'/api/support/schedule-import/{batch_id}/apply/',
+            data={'replace_existing': False}, content_type='application/json',
+        )
+        self.assertEqual(applied.status_code, 200, applied.content)
+        version = ScheduleVersion.objects.get(schedule_block__domain=self.domain)
+        imported_run = OptimizerRun.objects.get(id=version.published_optimizer_run_id)
+        instance = ScheduleShiftInstance.objects.get(
+            schedule_version=version, date=date(2027, 2, 1), shift_template=self.template,
+        )
+        self.assertFalse(ScheduleShiftAssignment.objects.filter(
+            optimizer_run=imported_run, shift_instance=instance,
+        ).exists())
+        self.assertEqual(instance.status, ScheduleShiftInstance.Status.OPEN)
+        self.assertTrue(instance.is_locked_open)
+        self.assertIn(instance.id, imported_run.locked_open_shift_instance_ids)
+        self.assertIn(
+            instance.id,
+            version.original_published_snapshot['locked_open_shift_instance_ids'],
+        )
 
     def test_import_does_not_require_a_predefined_schedule_block(self):
         self.assertFalse(ScheduleBlock.objects.exists())

@@ -589,6 +589,7 @@ def build_preview(batch, columns, value_mappings):
     ).values_list('physician_id', flat=True))
     rows = []
     assignments = []
+    open_shifts = []
     staffing_slots = defaultdict(set)
     duplicate_keys = Counter()
     intervals = defaultdict(list)
@@ -649,27 +650,30 @@ def build_preview(batch, columns, value_mappings):
         if bool(segment_start) != bool(segment_end):
             row_errors.append('Timed coverage must include both a start and end time.')
 
-        if not row_errors and user_id != OPEN_USER_VALUE:
-            assignment_key = (schedule_date.isoformat(), shift_id, user_id, segment_start, segment_end)
-            duplicate_keys[assignment_key] += 1
+        if not row_errors:
             staffing_slots[(schedule_date.isoformat(), shift_id)].add(source_cell)
-            start_clock = datetime.strptime(segment_start, '%H:%M').time() if segment_start else template.start_time
-            end_clock = datetime.strptime(segment_end, '%H:%M').time() if segment_end else template.end_time
-            end_date = schedule_date + timedelta(days=1) if end_clock <= start_clock else schedule_date
-            start = datetime.combine(schedule_date, start_clock)
-            end = datetime.combine(end_date, end_clock)
-            intervals[user_id].append((start, end, source_key))
-            assignments.append({
+            slot = {
                 'row_number': source_row['row_number'],
                 'source_key': source_key,
                 'source_cell': source_cell,
                 'date': schedule_date.isoformat(),
                 'facility_id': facility_id,
                 'shift_template_id': shift_id,
-                'physician_id': user_id,
                 'segment_start_time': segment_start,
                 'segment_end_time': segment_end,
-            })
+            }
+            if user_id == OPEN_USER_VALUE:
+                open_shifts.append(slot)
+            else:
+                assignment_key = (schedule_date.isoformat(), shift_id, user_id, segment_start, segment_end)
+                duplicate_keys[assignment_key] += 1
+                start_clock = datetime.strptime(segment_start, '%H:%M').time() if segment_start else template.start_time
+                end_clock = datetime.strptime(segment_end, '%H:%M').time() if segment_end else template.end_time
+                end_date = schedule_date + timedelta(days=1) if end_clock <= start_clock else schedule_date
+                start = datetime.combine(schedule_date, start_clock)
+                end = datetime.combine(end_date, end_clock)
+                intervals[user_id].append((start, end, source_key))
+                assignments.append({**slot, 'physician_id': user_id})
         rows.append({
             'row_number': source_row['row_number'],
             'source_key': source_key,
@@ -694,9 +698,9 @@ def build_preview(batch, columns, value_mappings):
     for (date_value, shift_id), slots in staffing_slots.items():
         template = templates[shift_id]
         if len(slots) > template.default_staffing_count:
-            for assignment in assignments:
-                if assignment['date'] == date_value and assignment['shift_template_id'] == shift_id:
-                    row_error_map[assignment['source_key']].append(
+            for slot in assignments + open_shifts:
+                if slot['date'] == date_value and slot['shift_template_id'] == shift_id:
+                    row_error_map[slot['source_key']].append(
                         f'Assignments exceed the shift staffing capacity of {template.default_staffing_count}.'
                     )
     for physician_intervals in intervals.values():
@@ -708,16 +712,18 @@ def build_preview(batch, columns, value_mappings):
 
     has_row_errors = any(row['errors'] for row in rows)
     valid_assignments = [item for item in assignments if not row_error_map[item['source_key']]]
+    valid_open_shifts = [item for item in open_shifts if not row_error_map[item['source_key']]]
     existing_count = _existing_live_assignment_count(batch)
     return {
         'has_errors': bool(errors or has_row_errors),
         'errors': errors,
         'rows': rows,
         'assignments': valid_assignments,
+        'open_shifts': valid_open_shifts,
         'counts': {
             'source_rows': len(rows),
             'assignments': len(valid_assignments),
-            'open_rows': sum(1 for row in rows if row['user'] == 'Open / Unassigned' and not row['errors']),
+            'open_rows': len(valid_open_shifts),
             'errors': sum(len(row['errors']) for row in rows) + len(errors),
             'existing_published_assignments': existing_count,
         },
@@ -936,13 +942,18 @@ def apply_import(batch, actor, *, replace_existing=False):
                 split_parent__isnull=True,
             )
         }
+        imported_slots = preview['assignments'] + preview.get('open_shifts', [])
         missing = [
-            item for item in preview['assignments']
+            item for item in imported_slots
             if (item['date'], item['shift_template_id']) not in instances
         ]
         if missing:
             raise ValueError('One or more mapped dated shifts could not be established in ATLAS.')
-        assignment_instances = _assignment_instance_map(version, instances, preview['assignments'])
+        assignment_instances = _assignment_instance_map(version, instances, imported_slots)
+        locked_open_ids = sorted({
+            assignment_instances[item['source_key']].id
+            for item in preview.get('open_shifts', [])
+        })
 
         next_run_number = (
             OptimizerRun.objects.filter(schedule_version=version)
@@ -960,6 +971,7 @@ def apply_import(batch, actor, *, replace_existing=False):
             run_kind='IMPORTED',
             start_mode=OptimizerRun.StartMode.CURRENT_SCHEDULE,
             notes=f'Published schedule imported from {batch.source_filename}.',
+            locked_open_shift_instance_ids=locked_open_ids,
             suppressed_shift_instance_ids=list(
                 ScheduleShiftInstance.objects.filter(
                     schedule_version=version, split_parent__isnull=False,
@@ -979,6 +991,7 @@ def apply_import(batch, actor, *, replace_existing=False):
         ScheduleShiftAssignment.objects.bulk_create(assignment_rows, batch_size=1000)
 
         assignment_counts = Counter(item.shift_instance_id for item in assignment_rows)
+        locked_open_id_set = set(locked_open_ids)
         changed_instances = []
         for instance in ScheduleShiftInstance.objects.filter(schedule_version=version):
             next_status = (
@@ -986,12 +999,16 @@ def apply_import(batch, actor, *, replace_existing=False):
                 if assignment_counts[instance.id] >= instance.required_staffing
                 else ScheduleShiftInstance.Status.OPEN
             )
-            if instance.status != next_status:
+            next_locked_open = instance.id in locked_open_id_set
+            if instance.status != next_status or instance.is_locked_open != next_locked_open:
                 instance.status = next_status
+                instance.is_locked_open = next_locked_open
                 instance.updated_at = timezone.now()
                 changed_instances.append(instance)
         if changed_instances:
-            ScheduleShiftInstance.objects.bulk_update(changed_instances, ['status', 'updated_at'], batch_size=500)
+            ScheduleShiftInstance.objects.bulk_update(
+                changed_instances, ['status', 'is_locked_open', 'updated_at'], batch_size=500,
+            )
 
         summary, report = recalculate_schedule_version_score(version, optimizer_run=imported_run)
         imported_run.refresh_from_db()
@@ -1018,7 +1035,7 @@ def apply_import(batch, actor, *, replace_existing=False):
                 }
                 for row in assignment_rows
             ],
-            'locked_open_shift_instance_ids': [],
+            'locked_open_shift_instance_ids': locked_open_ids,
         }
         ScheduleVersion.objects.filter(schedule_block=block, domain=block.domain).exclude(id=version.id).update(
             published_optimizer_run=None,
@@ -1044,6 +1061,7 @@ def apply_import(batch, actor, *, replace_existing=False):
             'optimizer_run_id': imported_run.id,
             'optimizer_run_number': imported_run.run_number,
             'assignment_count': len(assignment_rows),
+            'open_shift_count': len(locked_open_ids),
             'replaced_existing': bool(preview['replacement_required']),
             'score': summary.get('total_score'),
         }

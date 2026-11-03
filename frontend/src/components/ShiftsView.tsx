@@ -139,6 +139,7 @@ export default function ShiftsView() {
   const [domains, setDomains] = useState<DomainOption[]>([])
   const [regionFilter, setRegionFilter] = useState(() => readSessionString('atlas.shift-builder.region'))
   const [domainFilter, setDomainFilter] = useState(() => readSessionString('atlas.shift-builder.domain'))
+  const [facilityFilter, setFacilityFilter] = useState(() => readSessionString('atlas.shift-builder.facility'))
 
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
@@ -209,16 +210,41 @@ export default function ShiftsView() {
   }, [domainFilter, domains.length, domainsForRegion])
   useEffect(() => writeSessionSelection('atlas.shift-builder.region', regionFilter), [regionFilter])
   useEffect(() => writeSessionSelection('atlas.shift-builder.domain', domainFilter), [domainFilter])
+  useEffect(() => writeSessionSelection('atlas.shift-builder.facility', facilityFilter), [facilityFilter])
   const formDomain = domains.find((domain) => String(domain.id) === formState.domain)
   const activeFacilities = useMemo(
     () => facilities.filter((facility) => facility.active && (!formDomain || facility.region === formDomain.region)),
     [facilities, formDomain],
   )
 
-  const sortedTemplates = useMemo(
+  const contextTemplates = useMemo(
     () => templates.filter((template) => (
       (!regionFilter || String(template.region) === regionFilter)
       && (!domainFilter || String(template.domain) === domainFilter)
+    )),
+    [domainFilter, regionFilter, templates],
+  )
+  const facilityFilterOptions = useMemo(() => Array.from(
+    new Map(
+      [...contextTemplates]
+        .sort((a, b) => (
+          a.facility_sort_order - b.facility_sort_order
+          || a.facility_name.localeCompare(b.facility_name)
+        ))
+        .map((template) => [template.facility, {
+          id: template.facility,
+          name: template.facility_name,
+        }]),
+    ).values(),
+  ), [contextTemplates])
+  useEffect(() => {
+    if (facilityFilter && !facilityFilterOptions.some((facility) => String(facility.id) === facilityFilter)) {
+      setFacilityFilter('')
+    }
+  }, [facilityFilter, facilityFilterOptions])
+  const sortedTemplates = useMemo(
+    () => contextTemplates.filter((template) => (
+      !facilityFilter || String(template.facility) === facilityFilter
     )).sort((a, b) => {
       if (a.active !== b.active) {
         return a.active ? -1 : 1
@@ -229,7 +255,7 @@ export default function ShiftsView() {
         || a.end_time.localeCompare(b.end_time)
         || a.id - b.id
     }),
-    [domainFilter, regionFilter, templates],
+    [contextTemplates, facilityFilter],
   )
 
   const openCreateModal = () => {
@@ -431,6 +457,15 @@ export default function ShiftsView() {
           {domainsForRegion.length > 1
             ? <label className="facility-field contracts-domain-filter"><span>Domain</span><select value={domainFilter} onChange={(event) => setDomainFilter(event.target.value)}><option value="">All domains</option>{domainsForRegion.map((domain) => <option key={domain.id} value={domain.id}>{domain.name}</option>)}</select></label>
             : <div className="context-static-field contracts-domain-filter"><span>Domain</span><strong>{domainsForRegion[0]?.name ?? '—'}</strong></div>}
+          <label className="facility-field contracts-domain-filter">
+            <span>Facility</span>
+            <select value={facilityFilter} onChange={(event) => setFacilityFilter(event.target.value)}>
+              <option value="">All facilities</option>
+              {facilityFilterOptions.map((facility) => (
+                <option key={facility.id} value={facility.id}>{facility.name}</option>
+              ))}
+            </select>
+          </label>
           <button type="button" className="primary-action" onClick={openCreateModal}>Add Shift Template</button>
         </div>
       </div>
