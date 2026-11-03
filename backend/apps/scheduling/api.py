@@ -49,6 +49,8 @@ from .models import (
     ScheduleCommentSeries,
     ScheduleCommentSeriesException,
     ScheduleDateComment,
+    ScheduleImportBatch,
+    ScheduleImportProfile,
     ScheduleRequest,
     ScheduleRequestBulkOperation,
     ScheduleRequestBulkOperationItem,
@@ -102,6 +104,15 @@ from .run_state import (
     serialize_run_state,
     visible_assignment_filter,
 )
+from .schedule_import import (
+    apply_import,
+    build_preview as build_schedule_import_preview,
+    import_period_name as schedule_import_period_name,
+    json_safe as schedule_import_json_safe,
+    mapping_options as schedule_import_mapping_options,
+    mapping_values as schedule_import_mapping_values,
+    parse_schedule_file,
+)
 from .serializers import (
     ContractSerializer,
     OptimizerRunHistorySerializer,
@@ -134,6 +145,302 @@ SHIFT_TEMPLATE_DISPLAY_ORDER = (
     'end_time',
     'id',
 )
+
+
+class CsrfProtectedSessionAuthentication(SessionAuthentication):
+    """Session authentication with Django REST Framework's CSRF enforcement."""
+
+
+def _can_manage_support_org_setup(user):
+    return bool(
+        user.is_authenticated
+        and (
+            user.is_superuser
+            or user.has_perm('domains.manage_org_setup')
+            or user.has_perm('accounts.import_user_onboarding')
+        )
+    )
+
+
+def _schedule_import_batch_payload(batch, *, include_mapping=False):
+    payload = {
+        'id': batch.id,
+        'organization_id': batch.organization_id,
+        'organization_name': batch.organization.name,
+        'region_id': batch.domain.region_id,
+        'domain_id': batch.domain_id,
+        'domain_name': batch.domain.name,
+        'schedule_block_id': batch.schedule_block_id,
+        'schedule_block_name': (
+            batch.schedule_block.generated_name
+            if batch.schedule_block_id
+            else schedule_import_period_name(batch.import_start_date, batch.import_end_date)
+        ),
+        'import_start_date': batch.import_start_date.isoformat(),
+        'import_end_date': batch.import_end_date.isoformat(),
+        'profile_id': batch.profile_id,
+        'status': batch.status,
+        'source_filename': batch.source_filename,
+        'source_format': batch.source_format,
+        'source_layout': batch.source_layout,
+        'headers': batch.headers,
+        'column_mapping': batch.column_mapping,
+        'value_mappings': batch.value_mappings,
+        'preview': batch.preview,
+        'result': batch.result,
+        'created_at': batch.created_at.isoformat(),
+        'applied_at': batch.applied_at.isoformat() if batch.applied_at else None,
+    }
+    if include_mapping:
+        payload['options'] = schedule_import_mapping_options(batch)
+        payload['mapping_values'], _options = schedule_import_mapping_values(
+            batch,
+            batch.column_mapping or {},
+            batch.value_mappings or {},
+        ) if batch.column_mapping else ({}, payload['options'])
+    return schedule_import_json_safe(payload)
+
+
+@api_view(['GET'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def support_schedule_import_context(request):
+    if not _can_manage_support_org_setup(request.user):
+        return Response({'detail': 'ATLAS Support Org Setup permission is required.'}, status=status.HTTP_403_FORBIDDEN)
+    organizations = []
+    for organization in Organization.objects.filter(active=True).prefetch_related(
+        'regions__domains',
+    ).order_by('name', 'id'):
+        regions = []
+        for region in organization.regions.filter(active=True).order_by('name', 'id'):
+            domains = []
+            for domain in region.domains.filter(active=True).order_by('name', 'id'):
+                domains.append({'id': domain.id, 'name': domain.name})
+            regions.append({'id': region.id, 'name': region.name, 'domains': domains})
+        organizations.append({'id': organization.id, 'name': organization.name, 'regions': regions})
+    profiles = [
+        {
+            'id': profile.id,
+            'organization_id': profile.organization_id,
+            'domain_id': profile.domain_id,
+            'name': profile.name,
+            'source_format': profile.source_format,
+            'column_mapping': profile.column_mapping,
+            'value_mappings': profile.value_mappings,
+            'updated_at': profile.updated_at.isoformat(),
+        }
+        for profile in ScheduleImportProfile.objects.select_related('organization', 'domain')[:200]
+    ]
+    recent = ScheduleImportBatch.objects.select_related(
+        'organization', 'domain', 'schedule_block',
+    )[:25]
+    return Response(schedule_import_json_safe({
+        'organizations': organizations,
+        'profiles': profiles,
+        'imports': [_schedule_import_batch_payload(item) for item in recent],
+    }))
+
+
+@api_view(['GET', 'DELETE'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def support_schedule_import_detail(request, import_id):
+    if not _can_manage_support_org_setup(request.user):
+        return Response({'detail': 'ATLAS Support Org Setup permission is required.'}, status=status.HTTP_403_FORBIDDEN)
+    batch = get_object_or_404(
+        ScheduleImportBatch.objects.select_related(
+            'organization', 'domain__region', 'schedule_block', 'profile',
+        ),
+        id=import_id,
+        actor=request.user,
+    )
+    if request.method == 'DELETE':
+        if batch.status == ScheduleImportBatch.Status.APPLIED:
+            return Response(
+                {'detail': 'A published schedule import cannot be deleted because it is the audit record for the live schedule.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+        batch.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+    return Response(_schedule_import_batch_payload(batch, include_mapping=True))
+
+
+@api_view(['POST'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def support_schedule_import_parse(request):
+    if not _can_manage_support_org_setup(request.user):
+        return Response({'detail': 'ATLAS Support Org Setup permission is required.'}, status=status.HTTP_403_FORBIDDEN)
+    uploaded_file = request.FILES.get('file')
+    if uploaded_file is None:
+        return Response({'detail': 'Choose an .xls, .xlsx, or .csv schedule export.'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        organization_id = int(request.data.get('organization_id'))
+        domain_id = int(request.data.get('domain_id'))
+    except (TypeError, ValueError):
+        return Response({'detail': 'Organization and Domain are required.'}, status=status.HTTP_400_BAD_REQUEST)
+    organization = get_object_or_404(Organization, id=organization_id, active=True)
+    domain = get_object_or_404(Domain.objects.select_related('region'), id=domain_id, region__organization=organization, active=True)
+    try:
+        start_month = datetime.strptime(str(request.data.get('start_month') or ''), '%Y-%m').date()
+        end_month = datetime.strptime(str(request.data.get('end_month') or ''), '%Y-%m').date()
+    except ValueError:
+        return Response({'detail': 'Choose valid From and Through months.'}, status=status.HTTP_400_BAD_REQUEST)
+    import_start_date = start_month.replace(day=1)
+    import_end_date = end_month.replace(day=calendar.monthrange(end_month.year, end_month.month)[1])
+    month_count = (
+        (import_end_date.year - import_start_date.year) * 12
+        + import_end_date.month - import_start_date.month + 1
+    )
+    if month_count < 1:
+        return Response({'detail': 'Through month cannot be earlier than From month.'}, status=status.HTTP_400_BAD_REQUEST)
+    if month_count > 12:
+        return Response({'detail': 'Import up to 12 consecutive months at a time.'}, status=status.HTTP_400_BAD_REQUEST)
+    block = ScheduleBlock.objects.filter(
+        domain=domain,
+        start_date=import_start_date,
+        end_date=import_end_date,
+    ).order_by('-published_at', '-created_at', '-id').first()
+    profile = None
+    profile_id = request.data.get('profile_id')
+    if profile_id not in (None, ''):
+        profile = get_object_or_404(
+            ScheduleImportProfile,
+            id=profile_id,
+            organization=organization,
+            domain=domain,
+        )
+    try:
+        parsed = parse_schedule_file(
+            uploaded_file,
+            import_start_date=import_start_date,
+            import_end_date=import_end_date,
+        )
+    except ValueError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    batch = ScheduleImportBatch.objects.create(
+        organization=organization,
+        domain=domain,
+        schedule_block=block,
+        import_start_date=import_start_date,
+        import_end_date=import_end_date,
+        profile=profile,
+        actor=request.user,
+        source_filename=(uploaded_file.name or 'schedule')[:255],
+        source_format=parsed['source_format'],
+        source_layout=parsed['source_layout'],
+        source_sha256=parsed['sha256'],
+        source_file=parsed['content'],
+        headers=parsed['headers'],
+        source_rows=parsed['rows'],
+        column_mapping=(parsed.get('column_mapping') or (profile.column_mapping if profile else {})),
+        value_mappings=(profile.value_mappings if profile else {}),
+    )
+    if batch.column_mapping:
+        values, _options = schedule_import_mapping_values(batch, batch.column_mapping, batch.value_mappings)
+        batch.value_mappings = values
+        batch.preview = build_schedule_import_preview(batch, batch.column_mapping, values)
+        batch.status = (
+            ScheduleImportBatch.Status.PARSED
+            if batch.preview['has_errors']
+            else ScheduleImportBatch.Status.VALIDATED
+        )
+        if batch.status == ScheduleImportBatch.Status.VALIDATED:
+            batch.validated_at = timezone.now()
+        batch.save(update_fields=['value_mappings', 'preview', 'status', 'validated_at'])
+    return Response(_schedule_import_batch_payload(batch, include_mapping=True), status=status.HTTP_201_CREATED)
+
+
+@api_view(['POST'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def support_schedule_import_configure(request, import_id):
+    if not _can_manage_support_org_setup(request.user):
+        return Response({'detail': 'ATLAS Support Org Setup permission is required.'}, status=status.HTTP_403_FORBIDDEN)
+    batch = get_object_or_404(
+        ScheduleImportBatch.objects.select_related(
+            'organization', 'domain__region', 'schedule_block', 'profile',
+        ),
+        id=import_id,
+        actor=request.user,
+    )
+    if batch.status == ScheduleImportBatch.Status.APPLIED:
+        return Response({'detail': 'An applied import cannot be remapped.'}, status=status.HTTP_409_CONFLICT)
+    columns = request.data.get('column_mapping') or {}
+    supplied = request.data.get('value_mappings') or {}
+    values, options = schedule_import_mapping_values(batch, columns, supplied)
+    preview = build_schedule_import_preview(batch, columns, values)
+    batch.column_mapping = columns
+    batch.value_mappings = values
+    batch.preview = preview
+    batch.status = ScheduleImportBatch.Status.PARSED if preview['has_errors'] else ScheduleImportBatch.Status.VALIDATED
+    batch.validated_at = timezone.now() if batch.status == ScheduleImportBatch.Status.VALIDATED else None
+
+    save_profile = bool(request.data.get('save_profile'))
+    profile_name = str(request.data.get('profile_name') or '').strip()
+    if save_profile:
+        if preview['has_errors']:
+            return Response({'detail': 'Resolve every mapping error before saving the import profile.'}, status=status.HTTP_409_CONFLICT)
+        if not profile_name:
+            return Response({'detail': 'Enter a name for the reusable import profile.'}, status=status.HTTP_400_BAD_REQUEST)
+        profile, created = ScheduleImportProfile.objects.get_or_create(
+            organization=batch.organization,
+            domain=batch.domain,
+            name=profile_name,
+            defaults={
+                'source_format': batch.source_format,
+                'column_mapping': columns,
+                'value_mappings': values,
+                'updated_by': request.user,
+                'created_by': request.user,
+            },
+        )
+        if not created:
+            profile.source_format = batch.source_format
+            profile.column_mapping = columns
+            profile.value_mappings = values
+            profile.updated_by = request.user
+            profile.save(update_fields=[
+                'source_format', 'column_mapping', 'value_mappings',
+                'updated_by', 'updated_at',
+            ])
+        batch.profile = profile
+    batch.save(update_fields=[
+        'column_mapping', 'value_mappings', 'preview', 'status',
+        'validated_at', 'profile',
+    ])
+    payload = _schedule_import_batch_payload(batch)
+    payload['mapping_values'] = values
+    payload['options'] = options
+    return Response(schedule_import_json_safe(payload))
+
+
+@api_view(['POST'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def support_schedule_import_apply(request, import_id):
+    if not _can_manage_support_org_setup(request.user):
+        return Response({'detail': 'ATLAS Support Org Setup permission is required.'}, status=status.HTTP_403_FORBIDDEN)
+    batch = get_object_or_404(
+        ScheduleImportBatch.objects.select_related(
+            'organization', 'domain__region', 'schedule_block',
+        ),
+        id=import_id,
+        actor=request.user,
+    )
+    try:
+        batch = apply_import(
+            batch,
+            request.user,
+            replace_existing=bool(request.data.get('replace_existing')),
+        )
+    except ValueError as exc:
+        batch.refresh_from_db()
+        return Response(
+            {'detail': str(exc), 'import': _schedule_import_batch_payload(batch)},
+            status=status.HTTP_409_CONFLICT,
+        )
+    return Response(_schedule_import_batch_payload(batch))
 
 
 def _ordered_shift_templates(queryset=None):
@@ -283,10 +590,6 @@ def _pending_shift_change_conflict(block):
             status=status.HTTP_409_CONFLICT,
         )
     return None
-
-
-class CsrfProtectedSessionAuthentication(SessionAuthentication):
-    """Session authentication with Django REST Framework's CSRF enforcement."""
 
 
 @api_view(['GET', 'POST'])

@@ -600,6 +600,113 @@ class ScheduleShiftAssignment(models.Model):
         ]
 
 
+class ScheduleImportProfile(models.Model):
+    """Reusable organization/domain mapping for a structured schedule export."""
+
+    organization = models.ForeignKey(
+        'domains.Organization',
+        on_delete=models.CASCADE,
+        related_name='schedule_import_profiles',
+    )
+    domain = models.ForeignKey(
+        Domain,
+        on_delete=models.CASCADE,
+        related_name='schedule_import_profiles',
+    )
+    name = models.CharField(max_length=120)
+    source_format = models.CharField(max_length=12)
+    column_mapping = models.JSONField(default=dict)
+    value_mappings = models.JSONField(default=dict)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='created_schedule_import_profiles',
+    )
+    updated_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='updated_schedule_import_profiles',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['organization__name', 'domain__name', 'name', 'id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'domain', 'name'],
+                name='unique_schedule_import_profile_name_per_domain',
+            ),
+        ]
+
+
+class ScheduleImportBatch(models.Model):
+    """Auditable support-led import of an external published assignment roster."""
+
+    class Status(models.TextChoices):
+        PARSED = 'parsed', 'Parsed'
+        VALIDATED = 'validated', 'Validated'
+        APPLIED = 'applied', 'Applied'
+
+    organization = models.ForeignKey(
+        'domains.Organization',
+        on_delete=models.PROTECT,
+        related_name='schedule_import_batches',
+    )
+    domain = models.ForeignKey(
+        Domain,
+        on_delete=models.PROTECT,
+        related_name='schedule_import_batches',
+    )
+    schedule_block = models.ForeignKey(
+        ScheduleBlock,
+        on_delete=models.PROTECT,
+        related_name='schedule_import_batches',
+        null=True,
+        blank=True,
+    )
+    import_start_date = models.DateField()
+    import_end_date = models.DateField()
+    profile = models.ForeignKey(
+        ScheduleImportProfile,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='batches',
+    )
+    actor = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='schedule_import_batches',
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PARSED,
+    )
+    source_filename = models.CharField(max_length=255)
+    source_format = models.CharField(max_length=12)
+    source_layout = models.CharField(max_length=24, default='flat_table')
+    source_sha256 = models.CharField(max_length=64)
+    source_file = models.BinaryField()
+    headers = models.JSONField(default=list)
+    source_rows = models.JSONField(default=list)
+    column_mapping = models.JSONField(default=dict)
+    value_mappings = models.JSONField(default=dict)
+    preview = models.JSONField(default=dict)
+    result = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    validated_at = models.DateTimeField(null=True, blank=True)
+    applied_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+
 class ShiftTrade(models.Model):
     open_shift_instance = models.ForeignKey(
         'ScheduleShiftInstance', on_delete=models.SET_NULL, null=True, blank=True,

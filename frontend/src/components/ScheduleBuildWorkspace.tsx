@@ -213,7 +213,7 @@ type OptimizerRun = {
   copied_from_run_number: number | null
   started_from_run: number | null
   started_from_run_number: number | null
-  run_kind: 'OPTIMIZER' | 'OPTIMIZER_V2' | 'OPTIMIZER_V2_TEST' | 'COPY' | 'BENCHMARK'
+  run_kind: 'OPTIMIZER' | 'OPTIMIZER_V2' | 'OPTIMIZER_V2_TEST' | 'COPY' | 'BENCHMARK' | 'IMPORTED'
   locked_open_shift_instance_ids: number[]
   start_mode: OptimizerStartMode
   max_runtime_seconds: number
@@ -575,15 +575,21 @@ function optimizerRunScoreLabel(run: OptimizerRun) {
   return `Final penalty ${formatScore(run.final_score)}`
 }
 
-function optimizerRunLabel(run: OptimizerRun) {
-  const copyLabel = run.copied_from_run_number ? ` - Copy of Run ${run.copied_from_run_number}` : ''
-  const startLabel = run.start_mode === 'CURRENT_SCHEDULE'
-    ? run.started_from_run_number
+function optimizerRunStartLabel(run: OptimizerRun) {
+  if (run.run_kind === 'IMPORTED') return 'Imported schedule'
+  if (run.start_mode === 'CURRENT_SCHEDULE') {
+    return run.started_from_run_number
       ? `Started from Run ${run.started_from_run_number}`
       : 'Started from a saved schedule'
-    : run.start_mode === 'ORIGINAL_PUBLISHED_SCHEDULE'
-      ? 'Started from original published schedule'
-      : 'Fresh fill'
+  }
+  return run.start_mode === 'ORIGINAL_PUBLISHED_SCHEDULE'
+    ? 'Started from original published schedule'
+    : 'Fresh fill'
+}
+
+function optimizerRunLabel(run: OptimizerRun) {
+  const copyLabel = run.copied_from_run_number ? ` - Copy of Run ${run.copied_from_run_number}` : ''
+  const startLabel = optimizerRunStartLabel(run)
   const runtimeLabel = run.runtime_seconds == null
     ? ''
     : ` - total time ${formatRuntimeMinutes(run.runtime_seconds)}`
@@ -3229,15 +3235,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
                     {run.is_published && <strong>Published</strong>}
                     <span>{optimizerRunStatusLabel(run)}</span>
                     <span>Started by {run.created_by_name || 'Unknown user'}</span>
-                    <span>
-                      {run.start_mode === 'CURRENT_SCHEDULE'
-                        ? run.started_from_run_number
-                          ? `Started from Run ${run.started_from_run_number}`
-                          : 'Started from a saved schedule'
-                        : run.start_mode === 'ORIGINAL_PUBLISHED_SCHEDULE'
-                          ? 'Started from original published schedule'
-                          : 'Fresh fill'}
-                    </span>
+                    <span>{optimizerRunStartLabel(run)}</span>
                     <span>Starting penalty {formatScore(run.initial_score)}</span>
                     <span>{optimizerRunScoreLabel(run)}</span>
                     <span>{run.optimization_focus === 'DISTRIBUTION' ? 'Facility/Shift distribution focus' : 'Standard optimization'}</span>

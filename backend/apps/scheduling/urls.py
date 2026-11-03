@@ -3,6 +3,11 @@ from django.urls import path
 from . import api
 
 urlpatterns = [
+    path("support/schedule-import/", api.support_schedule_import_context, name="support_schedule_import_context"),
+    path("support/schedule-import/parse/", api.support_schedule_import_parse, name="support_schedule_import_parse"),
+    path("support/schedule-import/<int:import_id>/", api.support_schedule_import_detail, name="support_schedule_import_detail"),
+    path("support/schedule-import/<int:import_id>/configure/", api.support_schedule_import_configure, name="support_schedule_import_configure"),
+    path("support/schedule-import/<int:import_id>/apply/", api.support_schedule_import_apply, name="support_schedule_import_apply"),
     path("contracts/", api.contracts_list_create, name="contracts_list_create"),
     path("contracts/<int:contract_id>/", api.contract_detail, name="contract_detail"),
     path("contracts/<int:contract_id>/duplicate/", api.contract_duplicate, name="contract_duplicate"),

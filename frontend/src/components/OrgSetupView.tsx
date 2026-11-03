@@ -1,6 +1,7 @@
 import React from 'react'
 import { API_BASE } from '../api'
 import UserOnboardingView from './UserOnboardingView'
+import ScheduleImportView from './ScheduleImportView'
 
 type Organization = {
   id: number
@@ -12,7 +13,7 @@ type Organization = {
 }
 
 export default function OrgSetupView() {
-  const [tab, setTab] = React.useState<'organizations' | 'users'>('organizations')
+  const [tab, setTab] = React.useState<'organizations' | 'users' | 'schedules'>('organizations')
   const [organizations, setOrganizations] = React.useState<Organization[]>([])
   const [name, setName] = React.useState('')
   const [contactEmail, setContactEmail] = React.useState('')
@@ -51,6 +52,7 @@ export default function OrgSetupView() {
     <div className="org-setup-tabs" role="tablist" aria-label="Organization setup">
       <button type="button" role="tab" aria-selected={tab === 'organizations'} className={tab === 'organizations' ? 'active' : ''} onClick={() => setTab('organizations')}>Organizations</button>
       <button type="button" role="tab" aria-selected={tab === 'users'} className={tab === 'users' ? 'active' : ''} onClick={() => setTab('users')}>User Onboarding</button>
+      <button type="button" role="tab" aria-selected={tab === 'schedules'} className={tab === 'schedules' ? 'active' : ''} onClick={() => setTab('schedules')}>Schedule Import</button>
     </div>
 
     {tab === 'organizations' && <div className="onboarding-page">
@@ -66,9 +68,10 @@ export default function OrgSetupView() {
         {created && <div className="org-created-actions"><strong>{created.name} is ready.</strong><button type="button" onClick={() => { setPreferredOrganizationId(created.id); setTab('users') }}>Continue to User Onboarding</button></div>}
       </div>
       <div className="onboarding-card"><h2>Organizations</h2><div className="org-setup-list">
-        {organizations.map((item) => <div key={item.id}><span><strong>{item.name}</strong><small>{item.setup_contact_email || 'No setup contact recorded'}</small></span><span>{item.region_count} region{item.region_count === 1 ? '' : 's'}</span><span>{item.domain_count} domain{item.domain_count === 1 ? '' : 's'}</span><button type="button" onClick={() => { setPreferredOrganizationId(item.id); setTab('users') }}>User Onboarding</button></div>)}
+        {organizations.map((item) => <div key={item.id}><span><strong>{item.name}</strong><small>{item.setup_contact_email || 'No setup contact recorded'}</small></span><span>{item.region_count} region{item.region_count === 1 ? '' : 's'}</span><span>{item.domain_count} domain{item.domain_count === 1 ? '' : 's'}</span><span className="org-setup-row-actions"><button type="button" onClick={() => { setPreferredOrganizationId(item.id); setTab('users') }}>Users</button><button type="button" onClick={() => { setPreferredOrganizationId(item.id); setTab('schedules') }}>Schedule</button></span></div>)}
       </div></div>
     </div>}
     {tab === 'users' && <UserOnboardingView preferredOrganizationId={preferredOrganizationId} />}
+    {tab === 'schedules' && <ScheduleImportView preferredOrganizationId={preferredOrganizationId} />}
   </section>
 }
