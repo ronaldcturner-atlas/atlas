@@ -195,7 +195,12 @@ export default function PhysiciansView() {
       && membership.active
       && (selectedDomainId === 'all' || membership.domain_id === selectedDomainId)
     ))
-    if (!relevantMemberships.length) return false
+    if (!relevantMemberships.length) {
+      const hasOrganizationDomainMembership = physician.domain_memberships.some((membership) => (
+        membership.organization_id === selectedOrganizationId && membership.active
+      ))
+      return selectedDomainId === 'all' && !clinicallyActiveOnly && !hasOrganizationDomainMembership
+    }
     return !clinicallyActiveOnly || relevantMemberships.some((membership) => membership.clinically_active)
   })
   const displayedUserCount = filteredUsers.length
