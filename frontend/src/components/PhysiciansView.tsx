@@ -160,6 +160,8 @@ export default function PhysiciansView() {
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [resettingPassword, setResettingPassword] = useState(false)
+  const [clinicallyActiveOnly, setClinicallyActiveOnly] = useState(true)
+  const [showDeactivatedUsers, setShowDeactivatedUsers] = useState(false)
   const [issuedCredential, setIssuedCredential] = useState<{ name: string; password: string } | null>(null)
 
   const [isModalOpen, setIsModalOpen] = useState(false)
@@ -179,13 +181,24 @@ export default function PhysiciansView() {
   const selectedRegionDomains = selectedOrganizationDomains.filter(
     (domain) => domain.region === selectedRegionId,
   )
-  const filteredUsers = physicians.filter((physician) => physician.domain_memberships.some((membership) => (
-    membership.organization_id === selectedOrganizationId
-    && membership.region_id === selectedRegionId
-    && membership.role !== 'view_only'
-    && (selectedDomainId === 'all' || membership.domain_id === selectedDomainId)
-  )))
-  const activePhysicianCount = filteredUsers.filter((physician) => physician.active).length
+  const filteredUsers = physicians.filter((physician) => {
+    const belongsToOrganization = physician.organization_memberships.some(
+      (membership) => membership.organization_id === selectedOrganizationId,
+    )
+    if (!belongsToOrganization) return false
+    if (showDeactivatedUsers) return !physician.active
+    if (!physician.active) return false
+
+    const relevantMemberships = physician.domain_memberships.filter((membership) => (
+      membership.organization_id === selectedOrganizationId
+      && membership.region_id === selectedRegionId
+      && membership.active
+      && (selectedDomainId === 'all' || membership.domain_id === selectedDomainId)
+    ))
+    if (!relevantMemberships.length) return false
+    return !clinicallyActiveOnly || relevantMemberships.some((membership) => membership.clinically_active)
+  })
+  const displayedUserCount = filteredUsers.length
   const sortedUsers = [...filteredUsers].sort((left, right) => {
     const lastNameComparison = left.last_name.localeCompare(right.last_name, undefined, { sensitivity: 'base' })
     if (lastNameComparison !== 0) {
@@ -451,6 +464,28 @@ export default function PhysiciansView() {
     }
   }
 
+  const setUserAccountActive = async (physician: Physician, active: boolean) => {
+    const action = active ? 'reactivate' : 'deactivate'
+    if (!window.confirm(`${active ? 'Reactivate' : 'Deactivate'} ${physician.first_name} ${physician.last_name}?`)) return
+    try {
+      setIsSaving(true)
+      setError(null)
+      const response = await fetch(`${API_BASE}/physicians/${physician.id}/${active ? 'reactivate' : 'disable'}/`, {
+        method: 'POST',
+        credentials: 'include',
+      })
+      if (!response.ok) {
+        throw new Error(await getApiErrorMessage(response) ?? `Unable to ${action} user.`)
+      }
+      await fetchData()
+      closeModal()
+    } catch (statusError) {
+      setError(statusError instanceof Error ? statusError.message : `Unable to ${action} user.`)
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
   if (isLoading) {
     return <div className="scheduler-loading">Loading users...</div>
   }
@@ -460,11 +495,14 @@ export default function PhysiciansView() {
       <div className="facilities-header">
         <div className="physician-management-heading">
           <h2>User Management</h2>
-          <div className="physician-active-count" aria-label={`${activePhysicianCount} active users`}>
-            <span>Total Users</span>
-            <strong>{activePhysicianCount}</strong>
+          <div
+            className="physician-active-count"
+            aria-label={`${displayedUserCount} ${showDeactivatedUsers ? 'deactivated' : 'active'} users shown`}
+          >
+            <span>{showDeactivatedUsers ? 'Deactivated Users' : 'Users Shown'}</span>
+            <strong>{displayedUserCount}</strong>
           </div>
-          {regions.length > 1 ? (
+          {!showDeactivatedUsers && (regions.length > 1 ? (
             <label className="user-filter-select">
               <span>Region</span>
               <select
@@ -477,7 +515,7 @@ export default function PhysiciansView() {
                 {regions.map((region) => <option key={region.id} value={region.id}>{region.name}</option>)}
               </select>
             </label>
-          ) : <div className="user-filter-static"><span>Region</span><strong>{regions[0]?.name ?? '—'}</strong></div>}
+          ) : <div className="user-filter-static"><span>Region</span><strong>{regions[0]?.name ?? '—'}</strong></div>)}
           {organizations.length > 1 ? (
             <label className="user-filter-select">
               <span>Organization</span>
@@ -493,7 +531,7 @@ export default function PhysiciansView() {
               </select>
             </label>
           ) : <div className="user-filter-static"><span>Organization</span><strong>{organizations[0]?.name ?? '—'}</strong></div>}
-          <div className="user-domain-filter-group">
+          {!showDeactivatedUsers && <div className="user-domain-filter-group">
           <span>Domain</span>
           {selectedRegionDomains.length > 1 ? <div className="user-domain-filters" aria-label="Filter users by domain">
             <button
@@ -514,7 +552,25 @@ export default function PhysiciansView() {
               </button>
             ))}
           </div> : <strong className="user-domain-static">{selectedRegionDomains[0]?.name ?? '—'}</strong>}
-          </div>
+          </div>}
+          {!showDeactivatedUsers && <label className="user-clinical-only-filter">
+            <input
+              type="checkbox"
+              checked={clinicallyActiveOnly}
+              onChange={(event) => setClinicallyActiveOnly(event.target.checked)}
+            />
+            <span>Clinically Active Only</span>
+          </label>}
+          <button
+            type="button"
+            className={`user-deactivated-view-button${showDeactivatedUsers ? ' active' : ''}`}
+            onClick={() => {
+              setShowDeactivatedUsers((current) => !current)
+              setSelectedDomainId('all')
+            }}
+          >
+            {showDeactivatedUsers ? 'Back to Active Users' : 'View Deactivated Users'}
+          </button>
         </div>
         <button type="button" className="primary-action" onClick={openCreateModal}>
           Add New User
@@ -536,7 +592,9 @@ export default function PhysiciansView() {
         ))}
       </div>
 
-      {!filteredUsers.length && <div className="empty-state">No users found for this selection</div>}
+      {!filteredUsers.length && <div className="empty-state">
+        {showDeactivatedUsers ? 'No deactivated users found for this organization' : 'No users found for this selection'}
+      </div>}
 
       {isModalOpen && (
         <div className="shift-modal-overlay" onClick={closeModal}>
@@ -704,18 +762,17 @@ export default function PhysiciansView() {
                   </div>
                 })}
               </div>
-              <label className="facility-field physician-active-field">
-                <span>Active</span>
-                <input
-                  type="checkbox"
-                  checked={formState.active}
-                  onChange={(event) =>
-                    setFormState((current) => ({ ...current, active: event.target.checked }))
-                  }
-                />
-              </label>
+              {editingUser && <div className="facility-field physician-active-field">
+                <span>Account status</span>
+                <strong>{editingUser.active ? 'Active' : 'Deactivated'}</strong>
+              </div>}
             </div>
             <div className="shift-modal-actions">
+              {editingUser && (
+                editingUser.active
+                  ? <button className="danger" type="button" onClick={() => void setUserAccountActive(editingUser, false)} disabled={isSaving}>Deactivate User</button>
+                  : <button className="secondary" type="button" onClick={() => void setUserAccountActive(editingUser, true)} disabled={isSaving}>Reactivate User</button>
+              )}
               {editingUser && user?.is_org_admin && editingUser.user_id !== user.id && <button className="secondary" type="button" onClick={() => void resetPassword()} disabled={resettingPassword}>{resettingPassword ? 'Resetting...' : 'Reset password'}</button>}
               <button className="secondary" type="button" onClick={closeModal}>
                 Cancel

@@ -20,5 +20,6 @@ urlpatterns = [
     path("physicians/", api.physicians_list_create, name="physicians_list_create"),
     path("physicians/<int:physician_id>/", api.physician_detail, name="physician_detail"),
     path("physicians/<int:physician_id>/disable/", api.physician_disable, name="physician_disable"),
+    path("physicians/<int:physician_id>/reactivate/", api.physician_reactivate, name="physician_reactivate"),
     path("physicians/<int:physician_id>/password-reset/", api.physician_reset_password, name="physician_reset_password"),
 ]

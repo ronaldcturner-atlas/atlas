@@ -830,6 +830,28 @@ def physician_disable(request, physician_id):
 @api_view(['POST'])
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
+def physician_reactivate(request, physician_id):
+    physician = get_object_or_404(Physician.objects.select_related('user'), id=physician_id)
+    organization_ids = _physician_organization_ids(physician)
+    if not organization_ids or any(
+        not is_org_admin(request.user, organization)
+        for organization in Organization.objects.filter(id__in=organization_ids)
+    ):
+        return Response(
+            {'detail': 'Org Admin access is required for organization-wide reactivation.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    with transaction.atomic():
+        physician.active = True
+        physician.save(update_fields=['active'])
+        physician.user.is_active = True
+        physician.user.save(update_fields=['is_active'])
+    return Response(_serialize_physician_for_user(physician, request.user))
+
+
+@api_view(['POST'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
 def physician_reset_password(request, physician_id):
     physician = get_object_or_404(
         Physician.objects.select_related('user'),

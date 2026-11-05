@@ -266,6 +266,12 @@ select option:checked{
 .user-domain-filters{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .user-domain-filters button{height:30px;padding:0 10px;border:1px solid rgba(148,163,184,.3);border-radius:7px;background:rgba(255,255,255,.035);color:#cbd5e1;font-size:12px;font-weight:700;cursor:pointer}
 .user-domain-filters button:hover{border-color:#818cf8;color:#fff}.user-domain-filters button.active{border-color:#8b5cf6;background:#6d4ee8;color:#fff}
+.user-clinical-only-filter{display:flex;align-items:center;align-self:end;gap:7px;height:30px;padding:0 10px;border:1px solid rgba(129,140,248,.48);border-radius:7px;background:rgba(79,70,229,.1);color:#e2e8f0;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
+.user-clinical-only-filter input{appearance:none;width:14px;height:14px;margin:0;border:1.5px solid #a5b4fc;border-radius:50%;background:transparent;display:grid;place-content:center;cursor:pointer}
+.user-clinical-only-filter input::before{content:"";width:7px;height:7px;border-radius:50%;background:#a78bfa;transform:scale(0);transition:transform .12s ease}
+.user-clinical-only-filter input:checked::before{transform:scale(1)}
+.user-deactivated-view-button{align-self:end;height:30px;padding:0 10px;border:1px solid rgba(148,163,184,.4);border-radius:7px;background:transparent;color:#cbd5e1;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
+.user-deactivated-view-button:hover{border-color:#f59e0b;color:#fcd34d}.user-deactivated-view-button.active{border-color:#f59e0b;background:rgba(245,158,11,.12);color:#fcd34d}
 .user-directory{column-width:170px;column-gap:28px;margin-top:16px;max-width:1000px}
 .user-name-button{display:block;width:max-content;max-width:100%;padding:3px 0;border:0;background:transparent;color:#dbeafe;font:inherit;font-size:14px;font-weight:700;cursor:pointer;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;break-inside:avoid}
 .user-name-button:hover{color:#93c5fd;text-decoration:underline;text-underline-offset:3px}
@@ -1790,6 +1796,12 @@ select option {
 .schedule-light-theme .user-domain-filters button{border-color:#cbd5e1;background:#fff;color:#475569}
 .schedule-light-theme .user-domain-filters button:hover{border-color:#818cf8;background:#eef2ff;color:#3730a3}
 .schedule-light-theme .user-domain-filters button.active{border-color:#4f46e5;background:#4f46e5;color:#fff}
+.schedule-light-theme .user-clinical-only-filter{border-color:#a5b4fc;background:#eef2ff;color:#3730a3}
+.schedule-light-theme .user-clinical-only-filter input{border-color:#6366f1;background:#fff}
+.schedule-light-theme .user-clinical-only-filter input::before{background:#4f46e5}
+.schedule-light-theme .user-deactivated-view-button{border-color:#cbd5e1;background:#fff;color:#475569}
+.schedule-light-theme .user-deactivated-view-button:hover{border-color:#d97706;background:#fffbeb;color:#92400e}
+.schedule-light-theme .user-deactivated-view-button.active{border-color:#d97706;background:#fef3c7;color:#92400e}
 .schedule-light-theme .contract-additional-workload-card,
 .schedule-light-theme .contract-rule-row,
 .schedule-light-theme .contract-minmax-column,

@@ -906,3 +906,37 @@ class AccountsTests(TestCase):
         admin.refresh_from_db()
         self.assertTrue(physician.active)
         self.assertTrue(admin.is_active)
+
+    def test_org_admin_can_disable_and_reactivate_user_without_losing_domain_access(self):
+        admin = get_user_model().objects.create_user('lifecycle-admin', password='atlas')
+        target = get_user_model().objects.create_user('lifecycle-user', password='atlas')
+        physician = Physician.objects.create(user=target)
+        organization = Organization.objects.create(name='Lifecycle Organization')
+        region = Region.objects.create(organization=organization, name='Lifecycle Region')
+        domain = Domain.objects.create(region=region, name='Physician')
+        OrganizationMembership.objects.create(
+            organization=organization,
+            user=admin,
+            is_org_admin=True,
+        )
+        OrganizationMembership.objects.create(organization=organization, user=target)
+        membership = DomainMembership.objects.create(
+            domain=domain,
+            user=target,
+            role=DomainMembership.Role.STAFF_PHYSICIAN,
+            clinically_active=True,
+        )
+        self.client.force_login(admin)
+
+        disabled = self.client.post(f'/api/physicians/{physician.id}/disable/')
+        reactivated = self.client.post(f'/api/physicians/{physician.id}/reactivate/')
+
+        self.assertEqual(disabled.status_code, 200)
+        self.assertEqual(reactivated.status_code, 200)
+        physician.refresh_from_db()
+        target.refresh_from_db()
+        membership.refresh_from_db()
+        self.assertTrue(physician.active)
+        self.assertTrue(target.is_active)
+        self.assertTrue(membership.active)
+        self.assertTrue(membership.clinically_active)
