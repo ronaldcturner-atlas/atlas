@@ -27,6 +27,7 @@ from .models import (
     OptimizerControl,
     OptimizerRun,
     ScheduleBlock,
+    ScheduleImportBatch,
     ScheduleRequest,
     ScheduleRequestBulkOperation,
     ScheduleRequestGroup,
@@ -598,6 +599,77 @@ class ScheduleBlockApiTests(TestCase):
 
     def test_delete_allowed_for_unpublished_build_block(self):
         block = self._create_block(build_status=ScheduleBlock.BuildStatus.BUILD)
+
+        response = self.client.delete(f'/api/schedule-blocks/{block.id}/')
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(ScheduleBlock.objects.filter(id=block.id).exists())
+
+    def test_delete_unpublished_block_removes_applied_import_audit(self):
+        block = self._create_block(build_status=ScheduleBlock.BuildStatus.BUILD)
+        schedule_import = ScheduleImportBatch.objects.create(
+            organization=self.domain.organization,
+            domain=self.domain,
+            schedule_block=block,
+            import_start_date=block.start_date,
+            import_end_date=block.end_date,
+            actor=self.user,
+            status=ScheduleImportBatch.Status.APPLIED,
+            source_filename='schedule.xlsx',
+            source_format='xlsx',
+            source_sha256='0' * 64,
+            source_file=b'example',
+        )
+
+        response = self.client.delete(f'/api/schedule-blocks/{block.id}/')
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(ScheduleBlock.objects.filter(id=block.id).exists())
+        self.assertFalse(ScheduleImportBatch.objects.filter(id=schedule_import.id).exists())
+
+    def test_delete_unpublished_block_handles_split_shift_instances(self):
+        block = self._create_block(build_status=ScheduleBlock.BuildStatus.BUILD)
+        version = ScheduleVersion.objects.create(
+            schedule_block=block,
+            domain=self.domain,
+            version_number=1,
+            name='Split Shift Version',
+        )
+        facility = Facility.objects.create(
+            name='Split Shift Facility',
+            short_name='Split',
+            region=self.domain.region,
+        )
+        template = ShiftTemplate.objects.create(
+            domain=self.domain,
+            facility=facility,
+            start_time=time(7, 0),
+            end_time=time(19, 0),
+            active_days_of_week=['Wednesday'],
+            weekend_days=[],
+            active=True,
+        )
+        parent = ScheduleShiftInstance.objects.create(
+            schedule_version=version,
+            schedule_block=block,
+            date=block.start_date,
+            shift_template=template,
+            facility=facility,
+            start_datetime=timezone.make_aware(datetime(2026, 7, 1, 7, 0)),
+            end_datetime=timezone.make_aware(datetime(2026, 7, 1, 19, 0)),
+        )
+        ScheduleShiftInstance.objects.create(
+            schedule_version=version,
+            schedule_block=block,
+            date=block.start_date,
+            shift_template=template,
+            facility=facility,
+            start_datetime=timezone.make_aware(datetime(2026, 7, 1, 13, 0)),
+            end_datetime=timezone.make_aware(datetime(2026, 7, 1, 19, 0)),
+            split_parent=parent,
+            segment_start_time=time(13, 0),
+            segment_end_time=time(19, 0),
+        )
 
         response = self.client.delete(f'/api/schedule-blocks/{block.id}/')
 

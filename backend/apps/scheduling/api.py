@@ -8785,6 +8785,18 @@ def schedule_block_detail(request, block_id):
         ScheduleShiftAssignment.objects.filter(
             shift_instance__schedule_block=block,
         ).delete()
+        # Applied imports intentionally protect their Schedule Block for audit
+        # purposes. Once the scheduler explicitly deletes the entire unpublished
+        # block, those block-specific import records no longer have a schedule to
+        # audit and must be removed with it.
+        ScheduleImportBatch.objects.filter(schedule_block=block).delete()
+        # Split segments protect their parent instance. Both instances belong to
+        # this block and will be deleted below, so release the intra-block link
+        # first instead of allowing PROTECT to abort the block deletion.
+        ScheduleShiftInstance.objects.filter(
+            schedule_block=block,
+            split_parent__isnull=False,
+        ).update(split_parent=None)
         block.delete()
     return Response(status=status.HTTP_204_NO_CONTENT)
 

@@ -572,7 +572,7 @@ export default function ScheduleBlocksView({
     }
 
     const confirmed = window.confirm(
-      `Permanently delete Schedule Block ${block.name}? This will remove its schedule versions, optimizer runs, assignments, requests, and trade records. This cannot be undone.`,
+      `Permanently delete Schedule Block ${block.name}? This will remove its schedule versions, optimizer runs, assignments, requests, trade records, and block-specific schedule import records. This cannot be undone.`,
     )
     if (!confirmed) {
       return
