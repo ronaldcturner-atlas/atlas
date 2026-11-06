@@ -72,6 +72,7 @@ urlpatterns = [
     path("optimizer-runs/<int:run_id>/save-manual-changes/", api.optimizer_run_save_manual_changes, name="optimizer_run_save_manual_changes"),
     path("optimizer-runs/<int:run_id>/save-manual-changes-as-new/", api.optimizer_run_save_manual_changes_as_new, name="optimizer_run_save_manual_changes_as_new"),
     path("optimizer-runs/<int:run_id>/violations/", api.optimizer_run_violations, name="optimizer_run_violations"),
+    path("optimizer-runs/<int:run_id>/statistics/", api.optimizer_run_statistics, name="optimizer_run_statistics"),
     path("schedule-blocks/<int:block_id>/build/shift-instances/<int:shift_instance_id>/assignments/", api.schedule_shift_assignments, name="schedule_shift_assignments"),
     path("schedule-blocks/<int:block_id>/build/shift-instances/<int:shift_instance_id>/assignments/<int:assignment_id>/", api.schedule_shift_assignment_detail, name="schedule_shift_assignment_detail"),
     path("schedule-blocks/<int:block_id>/requests/", api.schedule_block_requests_list, name="schedule_block_requests_list"),

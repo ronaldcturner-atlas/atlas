@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { API_BASE } from '../api'
+import OptimizerRunStatistics from './OptimizerRunStatistics'
 import {
   assignablePhysicians,
   optimizerRecalculateTarget,
@@ -852,6 +853,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
   const [showScoreDetails, setShowScoreDetails] = useState(false)
   const [showWorkloadDetails, setShowWorkloadDetails] = useState(false)
   const [showOptimizerDebug, setShowOptimizerDebug] = useState(false)
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'workspace' | 'statistics'>('workspace')
   const [isApplyingWorkloadAdjustment, setIsApplyingWorkloadAdjustment] = useState(false)
   const [debugCopyStatus, setDebugCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const [summaryCopyStatus, setSummaryCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -2495,6 +2497,15 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
         </div>
       )}
 
+      <div className="build-workspace-tabs" role="tablist" aria-label="Schedule Build Workspace views">
+        <button type="button" role="tab" aria-selected={activeWorkspaceTab === 'workspace'} className={activeWorkspaceTab === 'workspace' ? 'active' : ''} onClick={() => setActiveWorkspaceTab('workspace')}>Workspace</button>
+        <button type="button" role="tab" aria-selected={activeWorkspaceTab === 'statistics'} className={activeWorkspaceTab === 'statistics' ? 'active' : ''} onClick={() => setActiveWorkspaceTab('statistics')}>Statistics</button>
+      </div>
+
+      {activeWorkspaceTab === 'statistics' ? (
+        <OptimizerRunStatistics activeRunId={context.run_state?.active_run_id ?? null} />
+      ) : <>
+
       {optimizerPreflight?.has_conflicts && (
         <section className="optimizer-preflight-conflicts" role="alert" aria-label="Mandatory assignment conflicts">
           <div className="optimizer-preflight-conflicts-header">
@@ -3711,6 +3722,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
           )}
         </div></div>
       )}
+      </>}
     </div>
   )
 }

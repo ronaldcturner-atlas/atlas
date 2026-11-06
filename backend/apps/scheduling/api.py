@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import secrets
+from collections import defaultdict
 from datetime import date as date_type, datetime, timedelta, timezone as datetime_timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -7130,6 +7131,165 @@ def optimizer_run_violations(request, run_id):
             )
         return Response(_published_violation_report(optimizer_run.schedule_version))
     return Response(build_violation_report(optimizer_run.schedule_version, optimizer_run=optimizer_run))
+
+
+@api_view(['GET'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def optimizer_run_statistics(request, run_id):
+    optimizer_run = get_object_or_404(
+        OptimizerRun.objects.select_related(
+            'schedule_version__schedule_block',
+            'schedule_version__domain',
+            'schedule_version__published_optimizer_run',
+        ),
+        id=run_id,
+        status=OptimizerRun.Status.COMPLETED,
+    )
+    version = optimizer_run.schedule_version
+    if not _can_manage_build_workspace(request.user, version.domain):
+        return _build_workspace_forbidden_response()
+    if not optimizer_run.is_active:
+        return Response(
+            {'detail': 'Statistics are available for the active optimizer run.'},
+            status=status.HTTP_409_CONFLICT,
+        )
+    if (
+        version.schedule_block.published_at is not None
+        and version.published_optimizer_run_id != optimizer_run.id
+    ):
+        return Response(
+            {'detail': 'Published schedules can only show statistics for the published run.'},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    instances = list(
+        ScheduleShiftInstance.objects.filter(
+            schedule_version=version,
+            date__gte=version.schedule_block.start_date,
+            date__lte=version.schedule_block.end_date,
+        )
+        .exclude(id__in=optimizer_run.suppressed_shift_instance_ids or [])
+        .select_related('shift_template__facility')
+        .order_by('date', 'start_datetime', 'id')
+    )
+    raw_assignments = list(
+        assignments_for_viewed_run(version, optimizer_run)
+        .exclude(shift_instance_id__in=optimizer_run.suppressed_shift_instance_ids or [])
+        .select_related(
+            'physician__user',
+            'shift_instance__shift_template__facility',
+        )
+    )
+    assignments, _normalization = canonical_assignment_snapshot(
+        raw_assignments,
+        instances,
+        selected_run=optimizer_run,
+    )
+
+    physician_ids = {assignment.physician_id for assignment in assignments}
+    for row in (optimizer_run.optimizer_summary or {}).get('workload_summary', []):
+        try:
+            physician_ids.add(int(row.get('physician_id')))
+        except (TypeError, ValueError):
+            continue
+    physicians = {
+        physician.id: physician
+        for physician in Physician.objects.filter(id__in=physician_ids).select_related('user')
+    }
+    totals = {
+        physician_id: {
+            'physician_id': physician_id,
+            'display_name': physician.user.get_full_name() or physician.user.username,
+            'first_name': physician.user.first_name,
+            'last_name': physician.user.last_name,
+            'total_hours': Decimal('0'),
+            'total_shifts': 0,
+            'weekend_shifts': 0,
+            'night_shifts': 0,
+            'shift_counts': defaultdict(int),
+        }
+        for physician_id, physician in physicians.items()
+    }
+    for assignment in assignments:
+        row = totals.get(assignment.physician_id)
+        if row is None:
+            continue
+        instance = assignment.shift_instance
+        template = instance.shift_template
+        row['total_hours'] += Decimal(str(
+            (instance.end_datetime - instance.start_datetime).total_seconds() / 3600
+        ))
+        row['total_shifts'] += 1
+        if calendar.day_name[instance.date.weekday()] in (template.weekend_days or []):
+            row['weekend_shifts'] += 1
+        if template.night_shift:
+            row['night_shifts'] += 1
+        row['shift_counts'][template.id] += 1
+
+    templates_by_id = {
+        instance.shift_template_id: instance.shift_template
+        for instance in instances
+    }
+    shift_columns = []
+    for template in sorted(
+        templates_by_id.values(),
+        key=lambda item: (
+            item.facility.sort_order,
+            item.facility.name.casefold(),
+            item.start_time,
+            item.end_time,
+            item.id,
+        ),
+    ):
+        shift_columns.append({
+            'id': template.id,
+            'facility_id': template.facility_id,
+            'facility_name': template.facility.name,
+            'facility_short_name': template.facility.short_name,
+            'facility_sort_order': template.facility.sort_order,
+            'name': template.generated_name(),
+            'time_label': (
+                f'{_format_template_time(template.start_time)}-'
+                f'{_format_template_time(template.end_time)}'
+            ),
+            'start_time': template.start_time.strftime('%H:%M'),
+            'end_time': template.end_time.strftime('%H:%M'),
+        })
+
+    users = []
+    for row in sorted(
+        totals.values(),
+        key=lambda item: (
+            item['last_name'].casefold(),
+            item['first_name'].casefold(),
+            item['physician_id'],
+        ),
+    ):
+        users.append({
+            **row,
+            'total_hours': float(row['total_hours']),
+            'shift_counts': {
+                str(template_id): count
+                for template_id, count in row['shift_counts'].items()
+            },
+        })
+
+    return Response({
+        'optimizer_run': {
+            'id': optimizer_run.id,
+            'run_number': optimizer_run.run_number,
+            'final_score': optimizer_run.final_score,
+        },
+        'schedule_block': {
+            'id': version.schedule_block_id,
+            'name': version.schedule_block.generated_name,
+            'start_date': version.schedule_block.start_date,
+            'end_date': version.schedule_block.end_date,
+        },
+        'shift_columns': shift_columns,
+        'users': users,
+    })
 
 
 def _schedule_version_assignment_summary(version, message, cleared_count=0):

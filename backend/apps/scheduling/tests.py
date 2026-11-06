@@ -676,6 +676,92 @@ class ScheduleBlockApiTests(TestCase):
         self.assertEqual(response.status_code, 204)
         self.assertFalse(ScheduleBlock.objects.filter(id=block.id).exists())
 
+    def test_active_optimizer_run_statistics_count_designated_weekend_and_night_shifts(self):
+        block = self._create_block(build_status=ScheduleBlock.BuildStatus.BUILD)
+        version = ScheduleVersion.objects.create(
+            schedule_block=block,
+            domain=self.domain,
+            version_number=1,
+            name='Statistics Version',
+        )
+        run = OptimizerRun.objects.create(
+            schedule_version=version,
+            run_number=1,
+            status=OptimizerRun.Status.COMPLETED,
+            run_kind='OPTIMIZER_V2',
+            is_active=True,
+            final_score=Decimal('1234'),
+        )
+        physician_user = get_user_model().objects.create_user(
+            username='stats-user',
+            first_name='Alice',
+            last_name='Zimmer',
+        )
+        physician = Physician.objects.create(user=physician_user)
+        facility = Facility.objects.create(
+            name='Statistics Facility',
+            short_name='Stats',
+            region=self.domain.region,
+            sort_order=1,
+        )
+        day_template = ShiftTemplate.objects.create(
+            domain=self.domain,
+            facility=facility,
+            start_time=time(7, 0),
+            end_time=time(15, 0),
+            active_days_of_week=['Friday'],
+            weekend_days=['Friday'],
+            night_shift=False,
+        )
+        night_template = ShiftTemplate.objects.create(
+            domain=self.domain,
+            facility=facility,
+            start_time=time(21, 0),
+            end_time=time(7, 0),
+            active_days_of_week=['Monday'],
+            weekend_days=[],
+            night_shift=True,
+        )
+        day_instance = ScheduleShiftInstance.objects.create(
+            schedule_version=version,
+            schedule_block=block,
+            date=date(2026, 7, 3),
+            shift_template=day_template,
+            facility=facility,
+            start_datetime=timezone.make_aware(datetime(2026, 7, 3, 7, 0)),
+            end_datetime=timezone.make_aware(datetime(2026, 7, 3, 15, 0)),
+        )
+        night_instance = ScheduleShiftInstance.objects.create(
+            schedule_version=version,
+            schedule_block=block,
+            date=date(2026, 7, 6),
+            shift_template=night_template,
+            facility=facility,
+            start_datetime=timezone.make_aware(datetime(2026, 7, 6, 21, 0)),
+            end_datetime=timezone.make_aware(datetime(2026, 7, 7, 7, 0)),
+        )
+        for instance in (day_instance, night_instance):
+            ScheduleShiftAssignment.objects.create(
+                shift_instance=instance,
+                physician=physician,
+                optimizer_run=run,
+                assignment_source=ScheduleShiftAssignment.AssignmentSource.OPTIMIZER,
+            )
+
+        response = self.client.get(f'/api/optimizer-runs/{run.id}/statistics/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual([column['id'] for column in data['shift_columns']], [day_template.id, night_template.id])
+        self.assertEqual(len(data['users']), 1)
+        user_stats = data['users'][0]
+        self.assertEqual(user_stats['display_name'], 'Alice Zimmer')
+        self.assertEqual(user_stats['total_hours'], 18.0)
+        self.assertEqual(user_stats['total_shifts'], 2)
+        self.assertEqual(user_stats['weekend_shifts'], 1)
+        self.assertEqual(user_stats['night_shifts'], 1)
+        self.assertEqual(user_stats['shift_counts'], {str(day_template.id): 1, str(night_template.id): 1})
+
     def test_delete_requires_published_block_to_be_unpublished_first(self):
         block = self._create_block(
             build_status=ScheduleBlock.BuildStatus.ARCHIVE,
