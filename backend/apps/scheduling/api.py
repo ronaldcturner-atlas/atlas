@@ -484,7 +484,9 @@ def _shift_template_fingerprint(block, templates):
                 'facility_timezone': template.facility.timezone,
                 'start_time': template.start_time.isoformat(),
                 'end_time': template.end_time.isoformat(),
+                'availability_type': template.availability_type,
                 'active_days_of_week': sorted(template.active_days_of_week or []),
+                'specific_dates': sorted(template.specific_dates or []),
                 'default_staffing_count': template.default_staffing_count,
             }
             for template in templates
@@ -502,8 +504,11 @@ def _shift_template_snapshot(template):
         'name': template.generated_name(),
         'start_time': template.start_time.isoformat(),
         'end_time': template.end_time.isoformat(),
+        'availability_type': template.availability_type,
         'active_days_of_week': list(template.active_days_of_week or []),
+        'specific_dates': list(template.specific_dates or []),
         'weekend_days': list(template.weekend_days or []),
+        'date_specific_weekend': template.date_specific_weekend,
         'night_shift': template.night_shift,
         'default_staffing_count': template.default_staffing_count,
         'active': template.active,
@@ -3890,28 +3895,25 @@ def _get_eligible_shift_templates(eligible_facility_ids=None, domain_id=None):
 
 
 def _get_available_shift_templates_for_date(target_date, eligible_facility_ids=None, domain_id=None):
-    day_name = target_date.strftime('%A')
     return [
         template
         for template in _get_eligible_shift_templates(eligible_facility_ids, domain_id)
-        if day_name in (template.active_days_of_week or [])
+        if template.occurs_on(target_date)
     ]
 
 
 def _request_counts_as_weekend(schedule_request, eligible_facility_ids=None):
-    day_name = schedule_request.date.strftime('%A')
-
     if schedule_request.request_type == ScheduleRequest.RequestType.DAY_OFF:
         available_templates = _get_available_shift_templates_for_date(
             schedule_request.date,
             eligible_facility_ids,
             schedule_request.schedule_block.domain_id,
         )
-        return any(day_name in (template.weekend_days or []) for template in available_templates)
+        return any(template.is_weekend_on(schedule_request.date) for template in available_templates)
 
     if schedule_request.request_type == ScheduleRequest.RequestType.SHIFT_OFF:
         return any(
-            day_name in (template.weekend_days or [])
+            template.is_weekend_on(schedule_request.date)
             for template in schedule_request.shift_templates.all()
         )
 
@@ -3978,7 +3980,8 @@ def _build_schedule_block_request_totals(block, requests):
     }
     domain_templates = list(
         ShiftTemplate.objects.filter(active=True, domain=block.domain).only(
-            'id', 'facility_id', 'active_days_of_week', 'weekend_days',
+            'id', 'facility_id', 'availability_type', 'active_days_of_week',
+            'specific_dates', 'weekend_days', 'date_specific_weekend',
         )
     )
 
@@ -3992,8 +3995,8 @@ def _build_schedule_block_request_totals(block, requests):
         if schedule_request.request_type == ScheduleRequest.RequestType.DAY_OFF:
             eligible_facility_ids = eligible_facilities_by_physician.get(schedule_request.physician_id)
             is_weekend_request = any(
-                day_name in (template.active_days_of_week or [])
-                and day_name in (template.weekend_days or [])
+                template.occurs_on(schedule_request.date)
+                and template.is_weekend_on(schedule_request.date)
                 and (eligible_facility_ids is None or template.facility_id in eligible_facility_ids)
                 for template in domain_templates
             )
@@ -4570,7 +4573,7 @@ def schedule_block_request_upsert(request, block_id):
     available_templates = [
         template
         for template in eligible_templates
-        if day_name in (template.active_days_of_week or [])
+        if template.occurs_on(parsed_date)
     ]
     available_template_ids = {template.id for template in available_templates}
 
@@ -5009,7 +5012,7 @@ def schedule_block_bulk_requests(request, block_id):
             available_templates = [
                 template
                 for template in eligible_templates
-                if day_name in (template.active_days_of_week or [])
+                if template.occurs_on(parsed_date)
             ]
             available_template_ids = {template.id for template in available_templates}
             payload_error = _validate_request_payload(
@@ -7934,9 +7937,8 @@ def _synchronize_build_versions_to_shift_configuration(block):
         expected_ids = set()
         current_date = block.start_date
         while current_date <= block.end_date:
-            day_name = current_date.strftime('%A')
             for template in templates:
-                if day_name not in (template.active_days_of_week or []):
+                if not template.occurs_on(current_date):
                     continue
                 zone = _facility_timezone(template.facility)
                 end_date = current_date + timedelta(days=1) if template.end_time <= template.start_time else current_date
@@ -8141,9 +8143,8 @@ def schedule_block_generate_shift_instances(request, block_id):
         updated_count = 0
         current_date = block.start_date
         while current_date <= block.end_date:
-            day_name = current_date.strftime('%A')
             for template in templates:
-                if day_name not in (template.active_days_of_week or []):
+                if not template.occurs_on(current_date):
                     continue
 
                 timezone_info = _facility_timezone(template.facility)
@@ -9417,7 +9418,7 @@ def _actionable_backdate_templates(
             should_exist = bool(
                 template.active
                 and template.facility.active
-                and day_name in (template.active_days_of_week or [])
+                and template.occurs_on(candidate_date)
             )
             if not should_exist:
                 if visible_matches:
@@ -9492,7 +9493,7 @@ def _build_backdate_plan(block, parsed):
             should_exist = bool(
                 template.active
                 and template.facility.active
-                and day_name in (template.active_days_of_week or [])
+                and template.occurs_on(current_date)
             )
             if not should_exist and not visible_instances:
                 continue

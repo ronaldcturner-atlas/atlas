@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.db import models
@@ -116,8 +116,11 @@ class ShiftTemplateSerializer(serializers.ModelSerializer):
             'name',
             'start_time',
             'end_time',
+            'availability_type',
             'active_days_of_week',
+            'specific_dates',
             'weekend_days',
+            'date_specific_weekend',
             'night_shift',
             'default_staffing_count',
             'active',
@@ -165,10 +168,24 @@ class ShiftTemplateSerializer(serializers.ModelSerializer):
             seen.add(day)
             normalized.append(day)
 
-        if not normalized:
-            raise serializers.ValidationError('Select at least one active day.')
-
         return normalized
+
+    def validate_specific_dates(self, value):
+        if not isinstance(value, list):
+            raise serializers.ValidationError('Specific dates must be an array of dates.')
+
+        normalized = []
+        seen = set()
+        for raw_value in value:
+            try:
+                parsed = date.fromisoformat(str(raw_value))
+            except (TypeError, ValueError):
+                raise serializers.ValidationError(f'Invalid date "{raw_value}". Use YYYY-MM-DD.')
+            normalized_value = parsed.isoformat()
+            if normalized_value not in seen:
+                seen.add(normalized_value)
+                normalized.append(normalized_value)
+        return sorted(normalized)
 
     def validate_weekend_days(self, value):
         if not isinstance(value, list):
@@ -220,8 +237,30 @@ class ShiftTemplateSerializer(serializers.ModelSerializer):
             })
         active_days = attrs.get('active_days_of_week', getattr(self.instance, 'active_days_of_week', []))
         weekend_days = attrs.get('weekend_days', getattr(self.instance, 'weekend_days', []))
+        availability_type = attrs.get(
+            'availability_type',
+            getattr(self.instance, 'availability_type', ShiftTemplate.AvailabilityType.RECURRING),
+        )
+        specific_dates = attrs.get('specific_dates', getattr(self.instance, 'specific_dates', []))
 
-        invalid_weekend_days = [day for day in weekend_days if day not in active_days]
+        if availability_type == ShiftTemplate.AvailabilityType.RECURRING:
+            if not active_days:
+                raise serializers.ValidationError({
+                    'active_days_of_week': 'Select at least one active day for a recurring shift.',
+                })
+            attrs['specific_dates'] = []
+            attrs['date_specific_weekend'] = False
+        else:
+            if not specific_dates:
+                raise serializers.ValidationError({
+                    'specific_dates': 'Select at least one date for a date-specific shift.',
+                })
+            attrs['active_days_of_week'] = []
+            attrs['weekend_days'] = []
+
+        invalid_weekend_days = [
+            day for day in weekend_days if day not in active_days
+        ] if availability_type == ShiftTemplate.AvailabilityType.RECURRING else []
         if invalid_weekend_days:
             raise serializers.ValidationError({
                 'weekend_days': 'Weekend designation days must also be selected in active days.'

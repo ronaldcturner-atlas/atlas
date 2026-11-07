@@ -335,7 +335,9 @@ def mapping_options(batch):
             'facility_short_name': template.facility.short_name,
             'start_time': template.start_time.isoformat(timespec='minutes'),
             'end_time': template.end_time.isoformat(timespec='minutes'),
+            'availability_type': template.availability_type,
             'active_days': template.active_days_of_week or [],
+            'specific_dates': template.specific_dates or [],
         }
         for template in ShiftTemplate.objects.filter(
             domain=batch.domain, active=True, facility__active=True,
@@ -636,8 +638,8 @@ def build_preview(batch, columns, value_mappings):
                 row_errors.append(f'Facility “{raw["facility"]}” is not mapped.')
             if template and facility and template.facility_id != facility.id:
                 row_errors.append('The mapped shift belongs to a different facility.')
-        if schedule_date and template and schedule_date.strftime('%A') not in (template.active_days_of_week or []):
-            row_errors.append('The mapped shift is not active on this weekday.')
+        if schedule_date and template and not template.occurs_on(schedule_date):
+            row_errors.append('The mapped shift is not available on this date.')
         if user_id is None:
             row_errors.append(f'User “{raw["user"]}” is not mapped.')
         elif user_id != OPEN_USER_VALUE and user_id not in valid_user_ids:
@@ -796,9 +798,8 @@ def _ensure_version_and_instances(block):
     ).select_related('facility'))
     current_date = block.start_date
     while current_date <= block.end_date:
-        day_name = current_date.strftime('%A')
         for template in templates:
-            if day_name not in (template.active_days_of_week or []):
+            if not template.occurs_on(current_date):
                 continue
             end_date = current_date + timedelta(days=1) if template.end_time <= template.start_time else current_date
             tz = _facility_timezone(template.facility)

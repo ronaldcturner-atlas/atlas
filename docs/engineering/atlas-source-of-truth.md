@@ -38,7 +38,7 @@ The Railway `mobile-beta` database is the authoritative shared beta-test data st
 
 - A **Facility** is a scheduling location and provides identity, timezone, color, and active status.
 - A **Physician** is a schedulable clinician profile linked one-to-one to an authenticated user.
-- A **Shift Template** is a reusable, facility-specific recurring definition. It has no physician and no calendar date.
+- A **Shift Template** is a reusable, facility-specific staffing definition. It has no physician; its availability is either recurring by weekday or limited to explicit dates.
 - A **Shift** is a dated assignment of one physician to one facility.
 - A **Schedule Block** is a dated planning and publication container with its own request window and lifecycle.
 - A **Schedule Version** is a Domain-scoped workspace version inside a Schedule Block.
@@ -52,7 +52,7 @@ These concepts are related but must not be collapsed into one another. In partic
 
 ### Settled purpose
 
-Shift Builder defines generic recurring Shift Templates using day-of-week rules. It describes what kinds of shifts a facility may staff, not who works them or on which specific dates.
+Shift Builder defines reusable staffing templates. A template may be **Recurring**, using the established day-of-week rules, or **Date specific**, occurring only on explicitly selected dates such as holidays. It describes what kinds of shifts a facility may staff and when those staffing requirements exist, but never assigns a physician.
 
 ### Template data
 
@@ -61,19 +61,20 @@ Each Shift Template has:
 - one Domain;
 - one Facility;
 - start and end times;
-- one or more active days selected from Sunday through Saturday;
-- zero or more weekend designation days, limited to Friday, Saturday, Sunday, and Monday;
+- an availability type, defaulting to **Recurring**;
+- for a Recurring template, one or more active days selected from Sunday through Saturday and zero or more weekend designation days limited to Friday, Saturday, Sunday, and Monday;
+- for a Date-specific template, one or more explicit occurrence dates and one explicit weekend-designation choice applied to those occurrences;
 - a `night_shift` flag;
 - a required staffing count, with a minimum and default of 1;
 - an active/disabled state.
 
 The template name is system-generated from the Facility short name and time range, for example `Berkeley 7a-4p`. Users do not supply an independent template name.
 
-A weekend designation is not the same as an active day. A day may be designated as a weekend day only when it is also active for that template. Weekend status belongs to that specific Shift Template occurrence and is determined exclusively by the weekday on which the shift starts. The entire shift and all of its hours retain that status regardless of its end date or time; Atlas does not infer weekend status for other shifts on the same date or from colloquial labels such as "Sunday night." The old single `weekend_shift` boolean has been explicitly replaced by the `weekend_days` list.
+A weekend designation is not the same as availability. For a Recurring template, a day may be designated as a weekend day only when it is also active for that template. For a Date-specific template, the scheduler explicitly chooses whether its selected occurrences count as weekend shifts. Weekend status belongs to that specific Shift Template occurrence and is determined by its configured availability mode; the entire shift and all of its hours retain that status regardless of its end date or time. Atlas does not infer weekend status for other shifts on the same date or from colloquial labels such as "Sunday night."
 
 For worked-weekend streaks, a weekend-designated Monday belongs to the immediately preceding Friday-Sunday weekend. Consecutive weekend shifts remain based on actual assignments on adjacent start dates.
 
-Disabled templates remain historical records. Current selection workflows use active templates, and Request Builder further limits them to templates active on the selected weekday.
+Disabled templates remain historical records. Current selection workflows use active templates, and Request Builder further limits them to templates available on the selected date. Schedule Block generation and the optimizer create requirements only for dates on which the template occurs: matching weekdays for Recurring templates and exact selected dates for Date-specific templates.
 
 Shift Builder provides Region, Domain, and Facility view filters. The Facility filter is presentation-only, includes every Facility represented by the currently visible active or disabled templates, and does not change Shift Template data.
 
@@ -82,7 +83,6 @@ Shift Builder provides Region, Domain, and Facility view filters. The Facility f
 Shift Builder must not:
 
 - assign physicians or other users;
-- use specific calendar dates;
 - create dated Shift records;
 - connect templates directly to My Schedule;
 - replace weekend day selections with a single weekend boolean.

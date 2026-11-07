@@ -67,6 +67,10 @@ class Shift(models.Model):
 class ShiftTemplate(models.Model):
     """A generic recurring shift template not assigned to specific users."""
 
+    class AvailabilityType(models.TextChoices):
+        RECURRING = 'RECURRING', 'Recurring'
+        DATE_SPECIFIC = 'DATE_SPECIFIC', 'Date specific'
+
     DAYS_OF_WEEK = [
         'Sunday',
         'Monday',
@@ -89,7 +93,15 @@ class ShiftTemplate(models.Model):
     start_time = models.TimeField()
     end_time = models.TimeField()
     active_days_of_week = models.JSONField(default=list)
+    availability_type = models.CharField(
+        max_length=20,
+        choices=AvailabilityType.choices,
+        default=AvailabilityType.RECURRING,
+        db_index=True,
+    )
+    specific_dates = models.JSONField(default=list, blank=True)
     weekend_days = models.JSONField(default=list)
+    date_specific_weekend = models.BooleanField(default=False)
     night_shift = models.BooleanField(default=False)
     default_staffing_count = models.PositiveIntegerField(default=1)
     active = models.BooleanField(default=True)
@@ -104,6 +116,16 @@ class ShiftTemplate(models.Model):
 
     def generated_name(self):
         return f"{self.facility.short_name} {_format_template_time(self.start_time)}-{_format_template_time(self.end_time)}"
+
+    def occurs_on(self, target_date):
+        if self.availability_type == self.AvailabilityType.DATE_SPECIFIC:
+            return target_date.isoformat() in set(self.specific_dates or [])
+        return target_date.strftime('%A') in (self.active_days_of_week or [])
+
+    def is_weekend_on(self, target_date):
+        if self.availability_type == self.AvailabilityType.DATE_SPECIFIC:
+            return self.date_specific_weekend and self.occurs_on(target_date)
+        return target_date.strftime('%A') in (self.weekend_days or [])
 
     def save(self, *args, **kwargs):
         self.name = self.generated_name()

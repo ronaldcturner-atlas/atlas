@@ -14,8 +14,11 @@ type ShiftTemplate = {
   name: string
   start_time: string
   end_time: string
+  availability_type: ShiftAvailabilityType
   active_days_of_week: DayOfWeek[]
+  specific_dates: string[]
   weekend_days: WeekendDay[]
+  date_specific_weekend: boolean
   night_shift: boolean
   default_staffing_count: number
   active: boolean
@@ -41,14 +44,19 @@ type DayOfWeek =
   | 'Saturday'
 
 type WeekendDay = 'Friday' | 'Saturday' | 'Sunday' | 'Monday'
+type ShiftAvailabilityType = 'RECURRING' | 'DATE_SPECIFIC'
 
 type ShiftTemplateFormState = {
   domain: string
   facility: string
   start_time: string
   end_time: string
+  availability_type: ShiftAvailabilityType
   active_days_of_week: DayOfWeek[]
+  specific_dates: string[]
+  pending_specific_date: string
   weekend_days: WeekendDay[]
+  date_specific_weekend: boolean
   night_shift: boolean
   default_staffing_count: string
   active: boolean
@@ -72,8 +80,12 @@ const defaultFormState: ShiftTemplateFormState = {
   facility: '',
   start_time: '07:00',
   end_time: '19:00',
+  availability_type: 'RECURRING',
   active_days_of_week: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'],
+  specific_dates: [],
+  pending_specific_date: '',
   weekend_days: ['Friday'],
+  date_specific_weekend: false,
   night_shift: false,
   default_staffing_count: '1',
   active: true,
@@ -172,6 +184,7 @@ export default function ShiftsView() {
     const normalizedTemplates = data.map((template: ShiftTemplate) => ({
       ...template,
       active_days_of_week: Array.isArray(template.active_days_of_week) ? template.active_days_of_week : [],
+      specific_dates: Array.isArray(template.specific_dates) ? template.specific_dates : [],
       weekend_days: Array.isArray(template.weekend_days) ? template.weekend_days : [],
     }))
     setTemplates(normalizedTemplates)
@@ -273,8 +286,12 @@ export default function ShiftsView() {
       facility: String(template.facility),
       start_time: template.start_time.slice(0, 5),
       end_time: template.end_time.slice(0, 5),
+      availability_type: template.availability_type,
       active_days_of_week: template.active_days_of_week,
+      specific_dates: template.specific_dates,
+      pending_specific_date: '',
       weekend_days: template.weekend_days,
+      date_specific_weekend: template.date_specific_weekend,
       night_shift: template.night_shift,
       default_staffing_count: String(template.default_staffing_count),
       active: template.active,
@@ -288,7 +305,12 @@ export default function ShiftsView() {
     setFormState({
       domain: String(template.domain), facility: String(template.facility),
       start_time: template.start_time.slice(0, 5), end_time: template.end_time.slice(0, 5),
-      active_days_of_week: template.active_days_of_week, weekend_days: template.weekend_days,
+      availability_type: template.availability_type,
+      active_days_of_week: template.active_days_of_week,
+      specific_dates: template.specific_dates,
+      pending_specific_date: '',
+      weekend_days: template.weekend_days,
+      date_specific_weekend: template.date_specific_weekend,
       night_shift: template.night_shift, default_staffing_count: String(template.default_staffing_count), active: true,
     })
     setIsModalOpen(true)
@@ -341,6 +363,26 @@ export default function ShiftsView() {
     })
   }
 
+  const addSpecificDate = () => {
+    setFormState((current) => {
+      if (!current.pending_specific_date || current.specific_dates.includes(current.pending_specific_date)) {
+        return current
+      }
+      return {
+        ...current,
+        specific_dates: [...current.specific_dates, current.pending_specific_date].sort(),
+        pending_specific_date: '',
+      }
+    })
+  }
+
+  const removeSpecificDate = (dateValue: string) => {
+    setFormState((current) => ({
+      ...current,
+      specific_dates: current.specific_dates.filter((item) => item !== dateValue),
+    }))
+  }
+
   const saveTemplate = async () => {
     const staffingCount = Number(formState.default_staffing_count)
 
@@ -354,12 +396,19 @@ export default function ShiftsView() {
       return
     }
 
-    if (!formState.active_days_of_week.length) {
+    if (formState.availability_type === 'RECURRING' && !formState.active_days_of_week.length) {
       setError('Select at least one active day.')
       return
     }
 
-    const invalidWeekendDays = formState.weekend_days.filter((day) => !formState.active_days_of_week.includes(day))
+    if (formState.availability_type === 'DATE_SPECIFIC' && !formState.specific_dates.length) {
+      setError('Select at least one date for a date-specific shift.')
+      return
+    }
+
+    const invalidWeekendDays = formState.availability_type === 'RECURRING'
+      ? formState.weekend_days.filter((day) => !formState.active_days_of_week.includes(day))
+      : []
     if (invalidWeekendDays.length) {
       setError('Weekend designation days must also be selected as active days.')
       return
@@ -386,8 +435,11 @@ export default function ShiftsView() {
           facility: Number(formState.facility),
           start_time: formState.start_time,
           end_time: formState.end_time,
-          active_days_of_week: formState.active_days_of_week,
-          weekend_days: formState.weekend_days,
+          availability_type: formState.availability_type,
+          active_days_of_week: formState.availability_type === 'RECURRING' ? formState.active_days_of_week : [],
+          specific_dates: formState.availability_type === 'DATE_SPECIFIC' ? formState.specific_dates : [],
+          weekend_days: formState.availability_type === 'RECURRING' ? formState.weekend_days : [],
+          date_specific_weekend: formState.availability_type === 'DATE_SPECIFIC' && formState.date_specific_weekend,
           night_shift: formState.night_shift,
           default_staffing_count: staffingCount,
           active: formState.active,
@@ -482,7 +534,8 @@ export default function ShiftsView() {
               <th>Facility</th>
               <th>Start Time</th>
               <th>End Time</th>
-              <th>Active Days</th>
+              <th>Type</th>
+              <th>Availability</th>
               <th>Weekend</th>
               <th>Night</th>
               <th>Required Staffing</th>
@@ -499,17 +552,23 @@ export default function ShiftsView() {
                 <td>{template.facility_name}</td>
                 <td>{formatTimeLabel(template.start_time)}</td>
                 <td>{formatTimeLabel(template.end_time)}</td>
+                <td>{template.availability_type === 'DATE_SPECIFIC' ? 'Date specific' : 'Recurring'}</td>
                 <td>
                   <div className="active-days-list">
-                    {template.active_days_of_week.map((day) => (
-                      <span key={`${template.id}-${day}`} className="active-day-chip">
-                        {day.slice(0, 3)}
+                    {(template.availability_type === 'DATE_SPECIFIC'
+                      ? template.specific_dates
+                      : template.active_days_of_week
+                    ).map((value) => (
+                      <span key={`${template.id}-${value}`} className="active-day-chip">
+                        {template.availability_type === 'DATE_SPECIFIC' ? value : value.slice(0, 3)}
                       </span>
                     ))}
                   </div>
                 </td>
                 <td>
-                  {template.weekend_days.length ? template.weekend_days.join(', ') : '-'}
+                  {template.availability_type === 'DATE_SPECIFIC'
+                    ? (template.date_specific_weekend ? 'Yes' : 'No')
+                    : (template.weekend_days.length ? template.weekend_days.join(', ') : '-')}
                 </td>
                 <td>{template.night_shift ? 'Yes' : 'No'}</td>
                 <td>{template.default_staffing_count}</td>
@@ -545,66 +604,89 @@ export default function ShiftsView() {
             </div>
 
             <div className="shift-modal-body">
-              <label className="facility-field">
-                <span>Region</span>
-                <select
-                  value={String(formDomain?.region ?? regionFilter)}
-                  disabled={editingTemplateId !== null || regions.length <= 1}
-                  onChange={(event) => {
-                    const nextDomain = domains.find((domain) => String(domain.region) === event.target.value)
-                    setFormState((current) => ({ ...current, domain: nextDomain ? String(nextDomain.id) : '', facility: '' }))
-                  }}
-                >
-                  {regions.map((region) => <option key={region.id} value={region.id}>{region.name}</option>)}
-                </select>
-              </label>
-              <label className="facility-field">
-                <span>Domain</span>
-                <select value={formState.domain} disabled={editingTemplateId !== null} onChange={(event) => setFormState((current) => ({ ...current, domain: event.target.value, facility: '' }))}>
-                  <option value="">Select domain</option>
-                  {domains.filter((domain) => domain.region === (formDomain?.region ?? Number(regionFilter))).map((domain) => <option key={domain.id} value={domain.id}>{domain.name}</option>)}
-                </select>
-              </label>
-              <label className="facility-field">
-                <span>Facility</span>
-                <select
-                  value={formState.facility}
-                  onChange={(event) =>
-                    setFormState((current) => ({ ...current, facility: event.target.value }))
-                  }
-                >
-                  <option value="">Select facility</option>
-                  {activeFacilities.map((facility) => (
-                    <option key={facility.id} value={facility.id}>
-                      {facility.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div className="shift-template-form-row shift-template-context-row">
+                <label className="facility-field">
+                  <span>Region</span>
+                  <select
+                    value={String(formDomain?.region ?? regionFilter)}
+                    disabled={editingTemplateId !== null || regions.length <= 1}
+                    onChange={(event) => {
+                      const nextDomain = domains.find((domain) => String(domain.region) === event.target.value)
+                      setFormState((current) => ({ ...current, domain: nextDomain ? String(nextDomain.id) : '', facility: '' }))
+                    }}
+                  >
+                    {regions.map((region) => <option key={region.id} value={region.id}>{region.name}</option>)}
+                  </select>
+                </label>
+                <label className="facility-field">
+                  <span>Domain</span>
+                  <select value={formState.domain} disabled={editingTemplateId !== null} onChange={(event) => setFormState((current) => ({ ...current, domain: event.target.value, facility: '' }))}>
+                    <option value="">Select domain</option>
+                    {domains.filter((domain) => domain.region === (formDomain?.region ?? Number(regionFilter))).map((domain) => <option key={domain.id} value={domain.id}>{domain.name}</option>)}
+                  </select>
+                </label>
+              </div>
 
-              <label className="facility-field">
-                <span>Start Time</span>
-                <input
-                  type="time"
-                  value={formState.start_time}
-                  onChange={(event) =>
-                    setFormState((current) => ({ ...current, start_time: event.target.value }))
-                  }
-                />
-              </label>
+              <div className="shift-template-form-row shift-template-type-row">
+                <label className="facility-field">
+                  <span>Facility</span>
+                  <select
+                    value={formState.facility}
+                    onChange={(event) =>
+                      setFormState((current) => ({ ...current, facility: event.target.value }))
+                    }
+                  >
+                    <option value="">Select facility</option>
+                    {activeFacilities.map((facility) => (
+                      <option key={facility.id} value={facility.id}>
+                        {facility.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <fieldset className="shift-availability-fieldset">
+                  <legend>Availability</legend>
+                  <label><input type="radio" name="shift-availability" checked={formState.availability_type === 'RECURRING'} onChange={() => setFormState((current) => ({ ...current, availability_type: 'RECURRING' }))} /> Recurring</label>
+                  <label><input type="radio" name="shift-availability" checked={formState.availability_type === 'DATE_SPECIFIC'} onChange={() => setFormState((current) => ({ ...current, availability_type: 'DATE_SPECIFIC' }))} /> Date specific</label>
+                </fieldset>
+              </div>
 
-              <label className="facility-field">
-                <span>End Time</span>
-                <input
-                  type="time"
-                  value={formState.end_time}
-                  onChange={(event) =>
-                    setFormState((current) => ({ ...current, end_time: event.target.value }))
-                  }
-                />
-              </label>
+              <div className="shift-template-form-row shift-template-time-row">
+                <label className="facility-field">
+                  <span>Start Time</span>
+                  <input
+                    type="time"
+                    value={formState.start_time}
+                    onChange={(event) =>
+                      setFormState((current) => ({ ...current, start_time: event.target.value }))
+                    }
+                  />
+                </label>
+                <label className="facility-field">
+                  <span>End Time</span>
+                  <input
+                    type="time"
+                    value={formState.end_time}
+                    onChange={(event) =>
+                      setFormState((current) => ({ ...current, end_time: event.target.value }))
+                    }
+                  />
+                </label>
+                <label className="facility-field staffing-field">
+                  <span>Required Staffing</span>
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={formState.default_staffing_count}
+                    onChange={(event) =>
+                      setFormState((current) => ({ ...current, default_staffing_count: event.target.value }))
+                    }
+                  />
+                </label>
+              </div>
 
-              <fieldset className="days-fieldset">
+              {formState.availability_type === 'RECURRING' ? <fieldset className="days-fieldset">
                 <legend>Active Days</legend>
                 <div className="days-grid">
                   {DAYS_OF_WEEK.map((day) => (
@@ -618,9 +700,23 @@ export default function ShiftsView() {
                     </label>
                   ))}
                 </div>
-              </fieldset>
+              </fieldset> : (
+                <fieldset className="days-fieldset date-specific-fieldset">
+                  <legend>Specific Dates</legend>
+                  <div className="date-specific-add-row">
+                    <input type="date" value={formState.pending_specific_date} onChange={(event) => setFormState((current) => ({ ...current, pending_specific_date: event.target.value }))} />
+                    <button type="button" onClick={addSpecificDate} disabled={!formState.pending_specific_date}>Add Date</button>
+                  </div>
+                  <div className="specific-date-list">
+                    {formState.specific_dates.map((dateValue) => (
+                      <span key={dateValue} className="specific-date-chip">{dateValue}<button type="button" aria-label={`Remove ${dateValue}`} onClick={() => removeSpecificDate(dateValue)}>×</button></span>
+                    ))}
+                    {!formState.specific_dates.length && <small>No dates selected.</small>}
+                  </div>
+                </fieldset>
+              )}
 
-              <fieldset className="days-fieldset">
+              {formState.availability_type === 'RECURRING' ? <fieldset className="days-fieldset">
                 <legend>Weekend Designation Days</legend>
                 <div className="days-grid">
                   {WEEKEND_DAY_OPTIONS.map((day) => {
@@ -638,42 +734,35 @@ export default function ShiftsView() {
                     )
                   })}
                 </div>
-              </fieldset>
+              </fieldset> : (
+                <label className="facility-field inline-checkbox-field date-specific-weekend-field">
+                  <span>Count these occurrences as weekend shifts</span>
+                  <input type="checkbox" checked={formState.date_specific_weekend} onChange={(event) => setFormState((current) => ({ ...current, date_specific_weekend: event.target.checked }))} />
+                </label>
+              )}
 
-              <label className="facility-field inline-checkbox-field">
-                <span>Night Shift</span>
-                <input
-                  type="checkbox"
-                  checked={formState.night_shift}
-                  onChange={(event) =>
-                    setFormState((current) => ({ ...current, night_shift: event.target.checked }))
-                  }
-                />
-              </label>
-
-              <label className="facility-field">
-                <span>Required Staffing</span>
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={formState.default_staffing_count}
-                  onChange={(event) =>
-                    setFormState((current) => ({ ...current, default_staffing_count: event.target.value }))
-                  }
-                />
-              </label>
-
-              <label className="facility-field inline-checkbox-field">
-                <span>Active</span>
-                <input
-                  type="checkbox"
-                  checked={formState.active}
-                  onChange={(event) =>
-                    setFormState((current) => ({ ...current, active: event.target.checked }))
-                  }
-                />
-              </label>
+              <div className="shift-template-toggle-row">
+                <label className="facility-field inline-checkbox-field">
+                  <span>Night Shift</span>
+                  <input
+                    type="checkbox"
+                    checked={formState.night_shift}
+                    onChange={(event) =>
+                      setFormState((current) => ({ ...current, night_shift: event.target.checked }))
+                    }
+                  />
+                </label>
+                <label className="facility-field inline-checkbox-field">
+                  <span>Active</span>
+                  <input
+                    type="checkbox"
+                    checked={formState.active}
+                    onChange={(event) =>
+                      setFormState((current) => ({ ...current, active: event.target.checked }))
+                    }
+                  />
+                </label>
+              </div>
             </div>
 
             <div className="shift-modal-actions">

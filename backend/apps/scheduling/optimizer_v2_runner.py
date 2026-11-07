@@ -352,7 +352,8 @@ def _failure_configuration_snapshot(schedule_version):
     template_rows = list(
         schedule_version.domain.shift_templates.order_by('id').values(
             'id', 'facility_id', 'name', 'start_time', 'end_time',
-            'active_days_of_week', 'weekend_days', 'night_shift',
+            'availability_type', 'active_days_of_week', 'specific_dates',
+            'weekend_days', 'date_specific_weekend', 'night_shift',
             'default_staffing_count', 'active',
         )
     )

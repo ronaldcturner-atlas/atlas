@@ -201,6 +201,54 @@ class ShiftBackdateWorkflowTests(TestCase):
             schedule_block=block, acknowledged_at__isnull=True,
         ).exists())
 
+    def test_date_specific_template_generates_only_selected_optimizer_dates(self):
+        block = self._block()
+        version = ScheduleVersion.objects.create(
+            schedule_block=block,
+            domain=self.domain,
+            version_number=1,
+            name='Build 1',
+            status=ScheduleVersion.Status.BUILD,
+        )
+        selected_date = self.future_date + timedelta(days=3)
+        response = self.client.post(
+            '/api/shift-templates/',
+            {
+                'domain': self.domain.id,
+                'facility': self.facility.id,
+                'start_time': '14:00:00',
+                'end_time': '22:00:00',
+                'availability_type': ShiftTemplate.AvailabilityType.DATE_SPECIFIC,
+                'active_days_of_week': [],
+                'specific_dates': [selected_date.isoformat()],
+                'weekend_days': [],
+                'date_specific_weekend': True,
+                'night_shift': False,
+                'default_staffing_count': 1,
+                'active': True,
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201)
+        template_id = response.json()['id']
+
+        acknowledged = self.client.post(
+            f'/api/schedule-blocks/{block.id}/build/acknowledge-shift-changes/',
+            {},
+            format='json',
+        )
+        self.assertEqual(acknowledged.status_code, 200)
+        self.assertEqual(
+            list(ScheduleShiftInstance.objects.filter(
+                schedule_version=version,
+                shift_template_id=template_id,
+            ).values_list('date', flat=True)),
+            [selected_date],
+        )
+        template = ShiftTemplate.objects.get(id=template_id)
+        self.assertTrue(template.is_weekend_on(selected_date))
+        self.assertFalse(template.occurs_on(selected_date + timedelta(days=7)))
+
     def test_backdate_preview_and_apply_retain_assignment_and_cancel_trade(self):
         block, _version, _run, instance, assignment = self._published_schedule()
         trade = ShiftTrade.objects.create(
