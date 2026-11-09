@@ -2,6 +2,8 @@ import time
 import signal
 import os
 import socket
+import subprocess
+import sys
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
@@ -286,9 +288,85 @@ class Command(BaseCommand):
         parser.add_argument('--once', action='store_true')
         parser.add_argument('--poll-seconds', type=float, default=1.0)
         parser.add_argument(
+            '--parallel-workers', type=int, default=1,
+            help=(
+                'Run as a lightweight supervisor that starts this many '
+                'single-job worker processes only while optimizer jobs exist.'
+            ),
+        )
+        parser.add_argument(
             '--job-timeout-seconds', type=float,
             default=None,
         )
+
+    @staticmethod
+    def _child_worker_command(options):
+        command = [
+            sys.executable,
+            str(settings.BASE_DIR / 'manage.py'),
+            'run_optimizer_worker',
+            '--once',
+            '--poll-seconds',
+            str(max(float(options['poll_seconds']), 0.1)),
+        ]
+        if options['job_timeout_seconds'] is not None:
+            command.extend([
+                '--job-timeout-seconds',
+                str(float(options['job_timeout_seconds'])),
+            ])
+        return command
+
+    def _run_parallel_supervisor(self, options):
+        """Start isolated workers only while queued optimizer jobs exist."""
+        maximum_workers = max(int(options['parallel_workers']), 1)
+        children = {}
+        stop_requested = [False]
+
+        def request_stop(_signum, _frame):
+            stop_requested[0] = True
+
+        previous_handlers = {}
+        for signal_name in ('SIGTERM', 'SIGINT'):
+            supervisor_signal = getattr(signal, signal_name, None)
+            if supervisor_signal is None:
+                continue
+            previous_handlers[supervisor_signal] = signal.getsignal(
+                supervisor_signal,
+            )
+            signal.signal(supervisor_signal, request_stop)
+
+        try:
+            while not stop_requested[0]:
+                for process_id, child in tuple(children.items()):
+                    if child.poll() is not None:
+                        children.pop(process_id, None)
+
+                queued_jobs = OptimizerControl.objects.filter(
+                    optimizer_run__status=OptimizerRun.Status.RUNNING,
+                ).count()
+                desired_workers = min(maximum_workers, queued_jobs)
+                while len(children) < desired_workers:
+                    child = subprocess.Popen(
+                        self._child_worker_command(options),
+                        close_fds=True,
+                    )
+                    children[child.pid] = child
+
+                if options['once'] and not children:
+                    return
+                time.sleep(max(float(options['poll_seconds']), 0.1))
+        finally:
+            for supervisor_signal, previous_handler in previous_handlers.items():
+                signal.signal(supervisor_signal, previous_handler)
+            for child in children.values():
+                if child.poll() is None:
+                    child.terminate()
+            for child in children.values():
+                try:
+                    child.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
 
     @staticmethod
     def _advisory_lock_key(control_id):
@@ -569,6 +647,8 @@ class Command(BaseCommand):
             _finalize_optimizer_lane_group(lane_group_id)
 
     def handle(self, *args, **options):
+        if int(options['parallel_workers']) > 1:
+            return self._run_parallel_supervisor(options)
         next_trade_cleanup = 0.0
         next_request_audit_cleanup = 0.0
         while True:

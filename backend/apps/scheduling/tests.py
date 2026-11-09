@@ -4,7 +4,7 @@ import time as time_module
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
@@ -5640,6 +5640,78 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
 
         Command()._release_control_lock(worker_one_control_id)
         Command()._release_control_lock(worker_two_control_id)
+
+    def test_parallel_worker_supervisor_starts_one_process_per_queued_job(self):
+        from apps.scheduling.management.commands.run_optimizer_worker import Command
+
+        children = []
+
+        def start_child(*_args, **_kwargs):
+            child = Mock()
+            child.pid = 1000 + len(children)
+            child.poll.return_value = 0
+            children.append(child)
+            return child
+
+        options = {
+            'once': True,
+            'poll_seconds': 0.1,
+            'parallel_workers': 6,
+            'job_timeout_seconds': None,
+        }
+        with patch(
+            'apps.scheduling.management.commands.run_optimizer_worker.'
+            'OptimizerControl.objects.filter',
+        ) as controls, patch(
+            'apps.scheduling.management.commands.run_optimizer_worker.'
+            'subprocess.Popen',
+            side_effect=start_child,
+        ) as popen, patch(
+            'apps.scheduling.management.commands.run_optimizer_worker.'
+            'time.sleep',
+        ):
+            controls.return_value.count.side_effect = [2, 0]
+            Command()._run_parallel_supervisor(options)
+
+        self.assertEqual(popen.call_count, 2)
+        for call in popen.call_args_list:
+            command = call.args[0]
+            self.assertIn('--once', command)
+            self.assertNotIn('--parallel-workers', command)
+
+    def test_parallel_worker_supervisor_never_exceeds_configured_ceiling(self):
+        from apps.scheduling.management.commands.run_optimizer_worker import Command
+
+        children = []
+
+        def start_child(*_args, **_kwargs):
+            child = Mock()
+            child.pid = 2000 + len(children)
+            child.poll.return_value = 0
+            children.append(child)
+            return child
+
+        options = {
+            'once': True,
+            'poll_seconds': 0.1,
+            'parallel_workers': 3,
+            'job_timeout_seconds': None,
+        }
+        with patch(
+            'apps.scheduling.management.commands.run_optimizer_worker.'
+            'OptimizerControl.objects.filter',
+        ) as controls, patch(
+            'apps.scheduling.management.commands.run_optimizer_worker.'
+            'subprocess.Popen',
+            side_effect=start_child,
+        ) as popen, patch(
+            'apps.scheduling.management.commands.run_optimizer_worker.'
+            'time.sleep',
+        ):
+            controls.return_value.count.side_effect = [8, 0]
+            Command()._run_parallel_supervisor(options)
+
+        self.assertEqual(popen.call_count, 3)
 
     def test_worker_reclaims_started_control_after_owner_lock_is_released(self):
         from apps.scheduling.management.commands.run_optimizer_worker import Command
