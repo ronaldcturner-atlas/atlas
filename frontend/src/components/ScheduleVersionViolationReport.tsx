@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, useLocation } from 'react-router-dom'
 import { API_BASE } from '../api'
 import { penaltyContributingRows } from '../utils/regressionRules'
@@ -52,6 +53,7 @@ type ViolationRow = {
   contract_id?: number | null
   contract_name?: string | null
   configured_limit: number | string | null
+  units?: string | null
   actual_value: number | string | null
   penalty_weight: number | null
   penalty_amount: number
@@ -65,6 +67,8 @@ type WorkloadScoreRow = {
     period_end: string
     units: string
     assigned_value: number
+    raw_min_value?: number | null
+    raw_max_value?: number | null
     effective_min_value: number | null
     effective_max_value: number | null
     score_contribution: number
@@ -119,6 +123,17 @@ type ViolationUser = {
   workload_score?: WorkloadScoreRow | null
 }
 
+type RuleSummaryRow = {
+  score_component: string
+  area: string
+  contract_name: string | null
+  rule_name: string
+  scope: string | null
+  configured: string | null
+  violation_count: number
+  total_penalty: number
+}
+
 type ViolationReport = {
   schedule_version: ScheduleVersion
   schedule_block: ScheduleBlock
@@ -143,16 +158,7 @@ type ViolationReport = {
     is_penalty: false
     unit?: 'PERCENT'
   }
-  rule_summary: Array<{
-    score_component: string
-    area: string
-    contract_name: string | null
-    rule_name: string
-    scope: string | null
-    configured: string | null
-    violation_count: number
-    total_penalty: number
-  }>
+  rule_summary: RuleSummaryRow[]
   warnings: string[]
   debug?: {
     violations_recomputed_from_final_assignments?: boolean
@@ -168,6 +174,13 @@ type Props = {
 }
 
 type RequestPriority = 'HIGH' | 'MEDIUM' | 'LOW'
+
+type SummaryHoverCard = {
+  row: RuleSummaryRow
+  details: Array<{ key: string; userName: string; occurrence: string }>
+  left: number
+  top: number
+}
 
 type PenaltyFilter =
   | 'total_score'
@@ -261,6 +274,87 @@ function userContractLabel(user: ViolationUser) {
     ?? 'No contract'
 }
 
+function normalizedConfiguredValue(value: number | string | null, units?: string | null) {
+  if (value === null || value === undefined || value === '') return null
+  const numericValue = Number(value)
+  const rendered = Number.isFinite(numericValue) ? String(numericValue) : String(value)
+  return units ? `${rendered} ${units.toLowerCase()}` : rendered
+}
+
+function summaryRuleNameForViolation(violation: ViolationRow) {
+  if (violation.violation_type === 'CIRCADIAN_BACKWARD_ROTATION') {
+    return 'Circadian rhythm'
+  }
+  return violation.shift_rule_label ?? prettyType(violation.violation_type)
+}
+
+function violationOccurrenceLabel(violation: ViolationRow) {
+  const dates = Array.from(new Set(violation.dates_involved ?? [])).sort()
+  if (dates.length) return dates.map(formatDate).join(', ')
+  if (violation.period_start && violation.period_end) {
+    if (violation.period_start === violation.period_end) return formatDate(violation.period_start)
+    return `${formatDate(violation.period_start)}–${formatDate(violation.period_end)}`
+  }
+  if (violation.period_start) return formatDate(violation.period_start)
+  return 'Date unavailable'
+}
+
+function workloadConfiguredValue(rule: NonNullable<WorkloadScoreRow['rule_rows']>[number]) {
+  const renderRawValue = (value: number | null | undefined, fallback: string) => {
+    if (value === null || value === undefined) return fallback
+    return Number.isInteger(value) ? value.toFixed(1) : String(value)
+  }
+  const minimum = renderRawValue(rule.raw_min_value, 'No minimum')
+  const maximum = renderRawValue(rule.raw_max_value, 'No maximum')
+  return `${minimum} – ${maximum} ${rule.units.toLowerCase()}`
+}
+
+function summaryViolationDetails(row: RuleSummaryRow, users: ViolationUser[]) {
+  const details: Array<{ key: string; userName: string; occurrence: string }> = []
+
+  users.forEach((user) => {
+    if (row.score_component === 'workload_score') {
+      ;(user.workload_score?.rule_rows ?? []).forEach((rule, index) => {
+        if (
+          rule.score_contribution <= 0
+          || userContractLabel(user) !== row.contract_name
+          || rule.period_type !== row.scope
+          || workloadConfiguredValue(rule) !== row.configured
+        ) return
+        const occurrence = rule.period_start === rule.period_end
+          ? formatDate(rule.period_start)
+          : `${formatDate(rule.period_start)}–${formatDate(rule.period_end)}`
+        details.push({
+          key: `workload-${user.user_id}-${index}-${rule.period_start}`,
+          userName: user.display_name,
+          occurrence,
+        })
+      })
+      return
+    }
+
+    user.violations.forEach((violation, index) => {
+      if (
+        violation.penalty_amount <= 0
+        || violation.score_component !== row.score_component
+        || (violation.contract_name ?? userContractLabel(user)) !== row.contract_name
+        || summaryRuleNameForViolation(violation) !== row.rule_name
+        || (violation.period_type ?? null) !== row.scope
+        || normalizedConfiguredValue(violation.configured_limit, violation.units) !== row.configured
+      ) return
+      details.push({
+        key: `violation-${user.user_id}-${index}`,
+        userName: user.display_name,
+        occurrence: violationOccurrenceLabel(violation),
+      })
+    })
+  })
+
+  return details.sort((left, right) => (
+    left.userName.localeCompare(right.userName) || left.occurrence.localeCompare(right.occurrence)
+  ))
+}
+
 function assignmentLabel(detail: AssignmentDetail) {
   const kind = detail.night_shift ? 'Night' : 'Non-night'
   return `${kind}: ${formatDate(detail.date)} ${detail.shift_template} / ${detail.facility}`
@@ -341,6 +435,51 @@ export default function ScheduleVersionViolationReport({ versionId }: Props) {
   const [isLoading, setIsLoading] = useState(true)
   const [activeTab, setActiveTab] = useState<'details' | 'summary'>('details')
   const [activePenaltyFilter, setActivePenaltyFilter] = useState<PenaltyFilter>('total_score')
+  const [summaryHoverCard, setSummaryHoverCard] = useState<SummaryHoverCard | null>(null)
+  const summaryHoverOpenTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const summaryHoverCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  function cancelSummaryHoverOpen() {
+    if (summaryHoverOpenTimer.current) {
+      clearTimeout(summaryHoverOpenTimer.current)
+      summaryHoverOpenTimer.current = null
+    }
+  }
+
+  function cancelSummaryHoverClose() {
+    if (summaryHoverCloseTimer.current) {
+      clearTimeout(summaryHoverCloseTimer.current)
+      summaryHoverCloseTimer.current = null
+    }
+  }
+
+  function closeSummaryHoverSoon() {
+    cancelSummaryHoverOpen()
+    cancelSummaryHoverClose()
+    summaryHoverCloseTimer.current = setTimeout(() => setSummaryHoverCard(null), 120)
+  }
+
+  function openSummaryHover(
+    event: React.MouseEvent<HTMLTableRowElement>,
+    row: RuleSummaryRow,
+    details: SummaryHoverCard['details'],
+  ) {
+    cancelSummaryHoverOpen()
+    cancelSummaryHoverClose()
+    setSummaryHoverCard(null)
+    const popupWidth = Math.min(390, window.innerWidth - 24)
+    const left = Math.max(12, Math.min(event.clientX + 12, window.innerWidth - popupWidth - 12))
+    const top = Math.max(12, Math.min(event.clientY + 12, window.innerHeight - 360))
+    summaryHoverOpenTimer.current = setTimeout(() => {
+      setSummaryHoverCard({ row, details, left, top })
+      summaryHoverOpenTimer.current = null
+    }, 500)
+  }
+
+  useEffect(() => () => {
+    cancelSummaryHoverOpen()
+    cancelSummaryHoverClose()
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -515,17 +654,25 @@ export default function ScheduleVersionViolationReport({ versionId }: Props) {
                 </tr>
               </thead>
               <tbody>
-                {visibleRuleSummary.map((row, index) => (
-                  <tr key={`${row.score_component}-${row.contract_name}-${row.rule_name}-${index}`}>
-                    <td>{row.area}</td>
-                    <td>{row.contract_name ?? 'All contracts'}</td>
-                    <td>{row.rule_name}</td>
-                    <td>{row.scope ? prettyType(row.scope) : '-'}</td>
-                    <td>{row.configured ?? '-'}</td>
-                    <td>{row.violation_count}</td>
-                    <td>{row.total_penalty.toFixed(1)}</td>
-                  </tr>
-                ))}
+                {visibleRuleSummary.map((row, index) => {
+                  const details = summaryViolationDetails(row, report.users)
+                  return (
+                    <tr
+                      className="violation-summary-hover-row"
+                      key={`${row.score_component}-${row.contract_name}-${row.rule_name}-${index}`}
+                      onMouseEnter={(event) => openSummaryHover(event, row, details)}
+                      onMouseLeave={closeSummaryHoverSoon}
+                    >
+                      <td>{row.area}</td>
+                      <td>{row.contract_name ?? 'All contracts'}</td>
+                      <td>{row.rule_name}</td>
+                      <td>{row.scope ? prettyType(row.scope) : '-'}</td>
+                      <td>{row.configured ?? '-'}</td>
+                      <td><span className="violation-summary-hover-trigger">{row.violation_count}</span></td>
+                      <td>{row.total_penalty.toFixed(1)}</td>
+                    </tr>
+                  )
+                })}
               </tbody>
               <tfoot>
                 <tr>
@@ -535,6 +682,25 @@ export default function ScheduleVersionViolationReport({ versionId }: Props) {
               </tfoot>
             </table>
           </div>
+          {summaryHoverCard && createPortal(
+            <div
+              className="violation-summary-hover-popup"
+              style={{ left: summaryHoverCard.left, top: summaryHoverCard.top }}
+              onMouseEnter={cancelSummaryHoverClose}
+              onMouseLeave={closeSummaryHoverSoon}
+            >
+              <strong>{summaryHoverCard.row.rule_name}</strong>
+              {summaryHoverCard.details.length ? summaryHoverCard.details.map((detail) => (
+                <div className="violation-summary-hover-item" key={detail.key}>
+                  <b>{detail.userName}</b>
+                  <span>{detail.occurrence}</span>
+                </div>
+              )) : (
+                <p>No individual user/date details are available for this total.</p>
+              )}
+            </div>,
+            document.body,
+          )}
         </div>
       )}
 
