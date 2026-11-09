@@ -14,8 +14,11 @@ from django.utils import timezone
 
 from apps.scheduling.models import (
     OptimizerControl,
+    OptimizerLaneSearch,
     OptimizerRun,
     ScheduleRequestBulkOperation,
+    ScheduleShiftAssignment,
+    ScheduleShiftInstance,
 )
 from apps.scheduling.optimizer import optimize_schedule_version
 from apps.scheduling.optimizer_v2_runner import (
@@ -28,6 +31,237 @@ from apps.scheduling.trade_lifecycle import expire_started_trade_activity
 
 DEFAULT_JOB_TIMEOUT_SECONDS = 16 * 60
 _HELD_CONTROL_LOCKS = set()
+LANE_RACE_SIZE = 6
+LANE_PRUNE_CHECKPOINTS = {
+    6: 15,
+    5: 20,
+    4: 40,
+    3: 70,
+}
+
+
+def _maybe_prune_optimizer_lane_group(control_id, *, now=None):
+    """Stop at most one current worst lane at the next proven checkpoint."""
+    group_id = OptimizerRun.objects.filter(
+        control__pk=control_id,
+    ).values_list('telemetry_group_id', flat=True).first()
+    if group_id is None:
+        return None
+    now = now or timezone.now()
+    with transaction.atomic():
+        controls = list(
+            OptimizerControl.objects.select_for_update(
+                of=('self',), skip_locked=True,
+            )
+            .select_related('optimizer_run')
+            .filter(
+                optimizer_run__telemetry_group_id=group_id,
+                optimizer_run__status=OptimizerRun.Status.RUNNING,
+                stop_requested=False,
+            )
+            .order_by('optimizer_run__run_number')
+        )
+        if OptimizerRun.objects.filter(
+            telemetry_group_id=group_id,
+        ).count() != LANE_RACE_SIZE:
+            return None
+        active_control_count = OptimizerControl.objects.filter(
+            optimizer_run__telemetry_group_id=group_id,
+            optimizer_run__status=OptimizerRun.Status.RUNNING,
+            stop_requested=False,
+        ).count()
+        if len(controls) != active_control_count:
+            return None
+        checkpoint_minutes = LANE_PRUNE_CHECKPOINTS.get(len(controls))
+        if checkpoint_minutes is None:
+            return None
+        checkpoint_seconds = checkpoint_minutes * 60
+        if any(
+            control.started_at is None
+            or (now - control.started_at).total_seconds() < checkpoint_seconds
+            for control in controls
+        ):
+            return None
+        worst = max(
+            controls,
+            key=lambda control: (
+                control.live_best_score is None,
+                control.live_best_score or 0,
+                control.optimizer_run.run_number,
+            ),
+        )
+        worst.stop_requested = True
+        worst.save(update_fields=['stop_requested'])
+        OptimizerRun.objects.filter(pk=worst.optimizer_run_id).update(
+            lane_prune_checkpoint_minutes=checkpoint_minutes,
+        )
+        return worst.optimizer_run_id
+
+
+def _finalize_optimizer_lane_group(group_id):
+    """Promote only the best lane and collapse the rest into audit telemetry."""
+    if group_id is None:
+        return None
+    with transaction.atomic():
+        search = (
+            OptimizerLaneSearch.objects.select_for_update()
+            .filter(pk=group_id)
+            .first()
+        )
+        if search is None:
+            # Compatibility for searches queued before the internal-lane
+            # migration was applied. Those historical lanes retain the old
+            # non-destructive finalization behavior.
+            return _finalize_legacy_optimizer_lane_group(group_id)
+        if search.status != OptimizerLaneSearch.Status.RUNNING:
+            return search.winner_id
+        runs = list(
+            OptimizerRun.objects.select_for_update()
+            .select_related('schedule_version__schedule_block')
+            .filter(telemetry_group_id=group_id)
+            .order_by('lane_index', 'run_number')
+        )
+        if len(runs) != search.lane_count or any(
+            run.status == OptimizerRun.Status.RUNNING for run in runs
+        ):
+            return None
+        search.lane_telemetry = [
+            {
+                'lane': run.lane_index,
+                'seed': run.seed,
+                'status': run.status,
+                'initial_score': (
+                    float(run.initial_score)
+                    if run.initial_score is not None else None
+                ),
+                'final_score': (
+                    float(run.final_score)
+                    if run.final_score is not None else None
+                ),
+                'runtime_seconds': (run.optimizer_summary or {}).get(
+                    'runtime_seconds'
+                ),
+                'pruned_at_minutes': run.lane_prune_checkpoint_minutes,
+                'stopped_reason': (
+                    'lane_pruned'
+                    if run.lane_prune_checkpoint_minutes is not None
+                    else (
+                        (run.optimizer_summary or {}).get('stopped_reason')
+                        or ((run.optimizer_summary or {}).get('v2_search') or {}).get(
+                            'stopped_reason'
+                        )
+                    )
+                ),
+                'trajectory': run.trajectory_telemetry or [],
+                'failure': run.notes if run.status == OptimizerRun.Status.FAILED else '',
+            }
+            for run in runs
+        ]
+        eligible = [
+            run for run in runs
+            if run.status == OptimizerRun.Status.COMPLETED
+            and run.final_score is not None
+        ]
+        if not eligible:
+            run_ids = [run.id for run in runs]
+            ScheduleShiftAssignment.objects.filter(
+                optimizer_run_id__in=run_ids,
+            ).delete()
+            OptimizerRun.objects.filter(id__in=run_ids).delete()
+            search.status = OptimizerLaneSearch.Status.FAILED
+            search.completed_at = timezone.now()
+            search.save(update_fields=[
+                'status', 'lane_telemetry', 'completed_at',
+            ])
+            return None
+        winner = min(
+            eligible,
+            key=lambda run: (run.final_score, run.lane_index or run.run_number),
+        )
+        version = winner.schedule_version
+        OptimizerRun.objects.filter(
+            schedule_version=version,
+            is_active=True,
+        ).update(is_active=False)
+        losing_run_ids = [run.id for run in runs if run.id != winner.id]
+        ScheduleShiftAssignment.objects.filter(
+            optimizer_run_id__in=losing_run_ids,
+        ).delete()
+        OptimizerRun.objects.filter(id__in=losing_run_ids).delete()
+        winner.run_number = search.public_run_number
+        winner.optimizer_summary = dict(winner.optimizer_summary or {})
+        winner.optimizer_summary['optimizer_run_number'] = search.public_run_number
+        winner.is_active = True
+        winner.lane_group_winner = True
+        winner.is_internal_lane = False
+        winner.lane_index = None
+        winner.save(update_fields=[
+            'run_number', 'optimizer_summary', 'is_active', 'lane_group_winner',
+            'is_internal_lane', 'lane_index',
+        ])
+        ScheduleShiftInstance.objects.filter(
+            schedule_version=version,
+        ).update(is_locked_open=False)
+        ScheduleShiftInstance.objects.filter(
+            schedule_version=version,
+            id__in=winner.locked_open_shift_instance_ids or [],
+        ).update(is_locked_open=True)
+        version.optimizer_summary = winner.optimizer_summary
+        version.score_is_stale = winner.score_is_stale
+        version.save(update_fields=[
+            'optimizer_summary', 'score_is_stale', 'updated_at',
+        ])
+        search.status = OptimizerLaneSearch.Status.COMPLETED
+        search.winner = winner
+        search.completed_at = timezone.now()
+        search.save(update_fields=[
+            'status', 'lane_telemetry', 'winner', 'completed_at',
+        ])
+        return winner.id
+
+
+def _finalize_legacy_optimizer_lane_group(group_id):
+    """Finish a grouped search queued before internal lanes were introduced."""
+    runs = list(
+        OptimizerRun.objects.select_for_update()
+        .select_related('schedule_version__schedule_block')
+        .filter(telemetry_group_id=group_id)
+        .order_by('run_number')
+    )
+    if len(runs) != LANE_RACE_SIZE or any(
+        run.status == OptimizerRun.Status.RUNNING for run in runs
+    ):
+        return None
+    if any(run.lane_group_winner for run in runs):
+        return next(run.id for run in runs if run.lane_group_winner)
+    eligible = [
+        run for run in runs
+        if run.status == OptimizerRun.Status.COMPLETED
+        and run.final_score is not None
+    ]
+    if not eligible:
+        return None
+    winner = min(eligible, key=lambda run: (run.final_score, run.run_number))
+    version = winner.schedule_version
+    OptimizerRun.objects.filter(
+        schedule_version=version, is_active=True,
+    ).update(is_active=False)
+    winner.is_active = True
+    winner.lane_group_winner = True
+    winner.save(update_fields=['is_active', 'lane_group_winner'])
+    ScheduleShiftInstance.objects.filter(
+        schedule_version=version,
+    ).update(is_locked_open=False)
+    ScheduleShiftInstance.objects.filter(
+        schedule_version=version,
+        id__in=winner.locked_open_shift_instance_ids or [],
+    ).update(is_locked_open=True)
+    version.optimizer_summary = winner.optimizer_summary
+    version.score_is_stale = winner.score_is_stale
+    version.save(update_fields=[
+        'optimizer_summary', 'score_is_stale', 'updated_at',
+    ])
+    return winner.id
 
 
 def _code_release_identifier():
@@ -123,11 +357,21 @@ class Command(BaseCommand):
         finally:
             close_old_connections()
 
+    @staticmethod
+    def _check_lane_pruning(control_id):
+        """Run pruning on its own short database transaction and connection."""
+        close_old_connections()
+        try:
+            return _maybe_prune_optimizer_lane_group(control_id)
+        finally:
+            close_old_connections()
+
     def _run_control(self, control_id, *, job_timeout_seconds=None):
         control = OptimizerControl.objects.select_related(
             'schedule_version__schedule_block', 'schedule_version__domain',
             'optimizer_run__created_by', 'source_run',
         ).get(pk=control_id)
+        lane_group_id = control.optimizer_run.telemetry_group_id
         effective_job_timeout_seconds = (
             float(job_timeout_seconds)
             if job_timeout_seconds is not None
@@ -139,14 +383,45 @@ class Command(BaseCommand):
             max_workers=1,
             thread_name_prefix='optimizer-progress',
         )
+        pruning_executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix='optimizer-pruning',
+        )
+        pruning_future = [None]
+        last_pruning_check = [0.0]
         latest_live_score = [None]
         submitted_live_score = [None]
         last_progress_publish = [0.0]
+        trajectory_started = monotonic()
+        trajectory_samples = []
+        last_trajectory_sample_seconds = [None]
+
+        def sample_verified_best(score, *, force=False):
+            """Retain a bounded best-score trajectory without touching search."""
+            if score is None:
+                return
+            elapsed = max(monotonic() - trajectory_started, 0.0)
+            last_elapsed = last_trajectory_sample_seconds[0]
+            if (
+                not force
+                and last_elapsed is not None
+                and elapsed - last_elapsed < 30.0
+            ):
+                return
+            row = {
+                'elapsed_seconds': round(float(elapsed), 3),
+                'best_verified_score': float(score),
+            }
+            if trajectory_samples and trajectory_samples[-1] == row:
+                return
+            trajectory_samples.append(row)
+            last_trajectory_sample_seconds[0] = elapsed
 
         def publish_progress(score, *, force=False):
             if score is None:
                 return
             latest_live_score[0] = score
+            sample_verified_best(score, force=force)
             now = monotonic()
             if not force and now - last_progress_publish[0] < 0.75:
                 return
@@ -163,6 +438,19 @@ class Command(BaseCommand):
         def stop_requested():
             now = monotonic()
             if now - last_poll[0] >= 0.5:
+                current_pruning_future = pruning_future[0]
+                if (
+                    now - last_pruning_check[0] >= 5.0
+                    and (
+                        current_pruning_future is None
+                        or current_pruning_future.done()
+                    )
+                ):
+                    pruning_future[0] = pruning_executor.submit(
+                        self._check_lane_pruning,
+                        control_id,
+                    )
+                    last_pruning_check[0] = now
                 stopped[0] = OptimizerControl.objects.filter(
                     pk=control_id, stop_requested=True,
                 ).exists()
@@ -267,11 +555,18 @@ class Command(BaseCommand):
         finally:
             if latest_live_score[0] != submitted_live_score[0]:
                 publish_progress(latest_live_score[0], force=True)
+            else:
+                sample_verified_best(latest_live_score[0], force=True)
             progress_executor.shutdown(wait=True)
+            pruning_executor.shutdown(wait=True)
+            OptimizerRun.objects.filter(pk=control.optimizer_run_id).update(
+                trajectory_telemetry=trajectory_samples,
+            )
             if alarm_supported and effective_job_timeout_seconds > 0:
                 signal.setitimer(signal.ITIMER_REAL, 0)
                 signal.signal(signal.SIGALRM, previous_handler)
             OptimizerControl.objects.filter(pk=control_id).delete()
+            _finalize_optimizer_lane_group(lane_group_id)
 
     def handle(self, *args, **options):
         next_trade_cleanup = 0.0

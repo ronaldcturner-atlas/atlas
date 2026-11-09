@@ -25,7 +25,12 @@ from .models import (
     ScheduleRequest,
     ScheduleShiftAssignment,
 )
-from .optimizer import build_violation_report
+from .optimizer import (
+    _eligibility_map,
+    _minimum_rest_hours,
+    _score_schedule,
+    build_violation_report,
+)
 from .optimizer_assignment_snapshot import (
     state_from_assignments,
     version_shift_instances_queryset,
@@ -93,8 +98,14 @@ def _construct_multistart_initial_schedule(
     optimizer_run,
     created_by=None,
     stop_requested=None,
+    progress_callback=None,
 ):
-    """Persist the best of deterministic, independently constructed starts."""
+    """Persist the best of deterministic, independently constructed starts.
+
+    Publish a candidate only after it is complete and hard-valid, and only when
+    it improves the best candidate completed so far. This gives the UI an early
+    authoritative score without exposing partial-construction scores.
+    """
     base_seed = int(optimizer_run.seed or optimizer_run.id)
     seeds = _fresh_fill_candidate_seeds(
         base_seed, MULTISTART_FRESH_FILL_CANDIDATE_COUNT,
@@ -123,8 +134,8 @@ def _construct_multistart_initial_schedule(
                 optimizer_run=optimizer_run,
                 seed=candidate_seed,
                 stop_requested=stop_requested,
-                # Candidate scores are published only after the best complete
-                # hard-valid bootstrap has been selected.
+                # Partial construction scores are not authoritative. The
+                # completed candidate is published below after hard validation.
                 progress_callback=None,
             )
             report = build_violation_report(
@@ -162,6 +173,8 @@ def _construct_multistart_initial_schedule(
                 selected_rows = rows
                 selected_summary = dict(summary)
                 selected_index = candidate_index
+                if progress_callback is not None:
+                    progress_callback(Decimal(str(report['total_score'])))
     except Exception:
         if selected_rows is not None:
             ScheduleShiftAssignment.objects.filter(
@@ -410,6 +423,46 @@ def _failure_configuration_snapshot(schedule_version):
         'requests': request_rows,
         'shift_instances': instance_rows,
     }
+
+
+def _stable_configuration_snapshot(snapshot):
+    """Remove run-local values before comparing launch and live inputs."""
+    stable = dict(snapshot or {})
+    stable.pop('captured_at', None)
+    stable.pop('source_assignments', None)
+    return stable
+
+
+def _configuration_changed_since_launch(schedule_version, launch_snapshot):
+    current_snapshot = _failure_configuration_snapshot(schedule_version)
+    return configuration_digest(
+        _stable_configuration_snapshot(current_snapshot)
+    ) != configuration_digest(
+        _stable_configuration_snapshot(launch_snapshot)
+    )
+
+
+def _score_from_frozen_kernel_context(runtime_cache, state):
+    """Authoritatively score a result with the inputs frozen at run start."""
+    database_inputs = runtime_cache['database_inputs']
+    domain_setup = runtime_cache['domain_setup']
+    rules = runtime_cache['rules_and_requests']
+    contract_assignments = database_inputs['contract_assignments']
+    contracts = domain_setup['contracts']
+    minimum_rest = {
+        row.physician_id: _minimum_rest_hours(contracts[row.physician_id])
+        for row in contract_assignments
+    }
+    return _score_schedule(
+        database_inputs['instances'],
+        domain_setup['physicians'],
+        state,
+        rules['targets'],
+        contracts,
+        rules['requests_by_physician_date'],
+        _eligibility_map(contract_assignments),
+        minimum_rest,
+    )
 
 
 def _materialize_original_published_snapshot(
@@ -663,6 +716,7 @@ def optimize_schedule_version_v2(
                 created_by=created_by,
                 optimizer_run=optimizer_run,
                 stop_requested=stop_requested,
+                progress_callback=publish_verified_best,
             )
         else:
             bootstrap_summary = construct_complete_initial_schedule(
@@ -753,12 +807,18 @@ def optimize_schedule_version_v2(
         'optimizer_revision', 'scoring_revision', 'optimizer_commit',
         'configuration_digest',
     ])
+    # At this point the source schedule is complete and has been scored by the
+    # authoritative violation report. Publish that verified baseline before
+    # the first (potentially expensive) search checkpoint so a healthy fresh
+    # fill never appears stalled in the build workspace.
+    publish_verified_best(initial_score)
     has_movable_assignment = any(
         assignment.assignment_source
         != ScheduleShiftAssignment.AssignmentSource.MANUAL
         for assignment in source_assignments
     )
     output = io.StringIO()
+    frozen_kernel_context = {}
     diagnostic_state = {
         'run_id': optimizer_run.id,
         'run_number': optimizer_run.run_number,
@@ -842,6 +902,7 @@ def optimize_schedule_version_v2(
                 stop_requested=stop_requested,
                 progress_callback=publish_verified_best,
                 diagnostic_state=diagnostic_state,
+                kernel_runtime_cache=frozen_kernel_context,
                 as_json=True,
                 stdout=output,
             )
@@ -866,6 +927,11 @@ def optimize_schedule_version_v2(
 
     state, _locked_manual_pairs = state_from_assignments(source_assignments)
     state = _apply_search_operations(state, search_result['swaps'])
+
+    configuration_changed_during_run = _configuration_changed_since_launch(
+        schedule_version,
+        launch_snapshot,
+    )
 
     source_by_pair = {}
     for assignment in source_assignments:
@@ -902,10 +968,20 @@ def optimize_schedule_version_v2(
     with transaction.atomic():
         ScheduleShiftAssignment.objects.filter(optimizer_run=optimizer_run).delete()
         ScheduleShiftAssignment.objects.bulk_create(rows, batch_size=1000)
-        report = build_violation_report(
-            schedule_version,
-            optimizer_run=optimizer_run,
-        )
+        if configuration_changed_during_run and frozen_kernel_context:
+            frozen_scoring = _score_from_frozen_kernel_context(
+                frozen_kernel_context,
+                state,
+            )
+            report = {
+                'total_score': frozen_scoring['score'],
+                'score_breakdown': frozen_scoring['breakdown'],
+            }
+        else:
+            report = build_violation_report(
+                schedule_version,
+                optimizer_run=optimizer_run,
+            )
         final_score = Decimal(str(report['total_score']))
         _require_matching_final_score(final_score, search_result)
         _require_hard_valid_final_report(report)
@@ -922,11 +998,19 @@ def optimize_schedule_version_v2(
                 'Atlas v2 test result worsened the authoritative penalty; '
                 'the isolated result was not saved.'
             )
-        instance_required = dict(
-            version_shift_instances_queryset(schedule_version).values_list(
-                'id', 'required_staffing',
+        if frozen_kernel_context:
+            instance_required = {
+                instance.id: instance.required_staffing
+                for instance in frozen_kernel_context[
+                    'database_inputs'
+                ]['instances']
+            }
+        else:
+            instance_required = dict(
+                version_shift_instances_queryset(schedule_version).values_list(
+                    'id', 'required_staffing',
+                )
             )
-        )
         unfilled = sum(
             max(int(required) - len(state.get(instance_id, ())), 0)
             for instance_id, required in instance_required.items()
@@ -976,6 +1060,9 @@ def optimize_schedule_version_v2(
             'completion_score_breakdown': report['score_breakdown'],
             'completion_scoring_revision': optimizer_run.scoring_revision,
             'v2_search': _compact_search_summary(search_result),
+            'completed_against_launch_snapshot': bool(
+                configuration_changed_during_run
+            ),
             'fresh_fill_bootstrap': _compact_bootstrap_summary(
                 bootstrap_summary
             ),
@@ -1006,7 +1093,7 @@ def optimize_schedule_version_v2(
         # Detailed checkpoints and transition replay data are useful only
         # while a run is active or after an unexpected failure.
         optimizer_run.optimizer_debug = {}
-        optimizer_run.score_is_stale = False
+        optimizer_run.score_is_stale = bool(configuration_changed_during_run)
         optimizer_run.is_active = False
         optimizer_run.notes = (
             'Atlas v2 Fresh Fill result; historical and active schedules were preserved.'

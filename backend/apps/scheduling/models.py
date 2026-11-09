@@ -437,6 +437,15 @@ class OptimizerRun(models.Model):
     optimizer_debug = models.JSONField(default=dict, blank=True)
     manual_edit_snapshot = models.JSONField(default=dict, blank=True)
     notes = models.TextField(blank=True)
+    scheduler_comment = models.TextField(blank=True, default='')
+    scheduler_comment_updated_at = models.DateTimeField(null=True, blank=True)
+    scheduler_comment_updated_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        related_name='updated_optimizer_run_comments',
+        null=True,
+        blank=True,
+    )
     is_active = models.BooleanField(default=False)
     score_is_stale = models.BooleanField(default=False)
     shift_configuration_revision = models.PositiveBigIntegerField(default=0)
@@ -460,6 +469,18 @@ class OptimizerRun(models.Model):
         default=0.0,
     )
     lineage_search_exhaustion_count = models.PositiveIntegerField(default=0)
+    # Optimizer-neutral evidence for comparing parallel search lanes. The
+    # worker samples already-verified scores in memory and persists once.
+    telemetry_group_id = models.UUIDField(null=True, blank=True, db_index=True)
+    trajectory_telemetry = models.JSONField(default=list, blank=True)
+    # Parallel search lanes exist only while a grouped search is running. The
+    # winning lane is promoted to an ordinary run; every other lane is removed.
+    is_internal_lane = models.BooleanField(default=False, db_index=True)
+    lane_index = models.PositiveSmallIntegerField(null=True, blank=True)
+    lane_prune_checkpoint_minutes = models.PositiveIntegerField(
+        null=True, blank=True,
+    )
+    lane_group_winner = models.BooleanField(default=False)
     run_kind = models.CharField(max_length=20, default='OPTIMIZER')
     locked_open_shift_instance_ids = models.JSONField(default=list, blank=True)
     # Published backdates may remove an occurrence from the live schedule while
@@ -510,6 +531,49 @@ class OptimizerRun(models.Model):
                 name='unique_active_optimizer_run_per_schedule_version',
             ),
         ]
+
+
+class OptimizerLaneSearch(models.Model):
+    """Durable, lightweight audit record for one multi-lane optimizer search."""
+
+    class Status(models.TextChoices):
+        RUNNING = 'RUNNING', 'Running'
+        COMPLETED = 'COMPLETED', 'Completed'
+        FAILED = 'FAILED', 'Failed'
+
+    id = models.UUIDField(primary_key=True, editable=False)
+    schedule_version = models.ForeignKey(
+        ScheduleVersion,
+        on_delete=models.CASCADE,
+        related_name='optimizer_lane_searches',
+    )
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        related_name='created_optimizer_lane_searches',
+        null=True,
+        blank=True,
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.RUNNING,
+    )
+    public_run_number = models.PositiveIntegerField()
+    lane_count = models.PositiveSmallIntegerField(default=6)
+    lane_telemetry = models.JSONField(default=list, blank=True)
+    winner = models.OneToOneField(
+        OptimizerRun,
+        on_delete=models.SET_NULL,
+        related_name='winning_lane_search',
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
 
 
 class ScheduleShiftInstance(models.Model):

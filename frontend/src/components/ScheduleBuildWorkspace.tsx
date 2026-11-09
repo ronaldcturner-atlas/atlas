@@ -12,6 +12,7 @@ import {
 
 type BuildStatus = 'PRE_BUILD' | 'BUILD' | 'PREVIEW' | 'ARCHIVE'
 type OptimizerStartMode = 'CURRENT_SCHEDULE' | 'ORIGINAL_PUBLISHED_SCHEDULE' | 'FRESH_FILL'
+const OPTIMIZER_LANE_COUNT = 6
 
 type ScheduleBlock = {
   id: number
@@ -223,6 +224,14 @@ type OptimizerRun = {
   optimizer_summary?: OptimizerSummary
   optimizer_debug?: OptimizerSummary['debug']
   notes?: string | null
+  scheduler_comment?: string | null
+  scheduler_comment_updated_at?: string | null
+  scheduler_comment_updated_by_name?: string | null
+  telemetry_group_id?: string | null
+  is_internal_lane?: boolean
+  lane_index?: number | null
+  lane_prune_checkpoint_minutes?: number | null
+  lane_group_winner?: boolean
   has_pending_manual_changes: boolean
 }
 
@@ -851,6 +860,8 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
   const [selectedOptimizerRunId, setSelectedOptimizerRunIdState] = useState<number | null>(null)
   const [showRunHistory, setShowRunHistory] = useState(false)
   const [showScoreDetails, setShowScoreDetails] = useState(false)
+  const [schedulerCommentDraft, setSchedulerCommentDraft] = useState('')
+  const [isSavingSchedulerComment, setIsSavingSchedulerComment] = useState(false)
   const [showWorkloadDetails, setShowWorkloadDetails] = useState(false)
   const [showOptimizerDebug, setShowOptimizerDebug] = useState(false)
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'workspace' | 'statistics'>('workspace')
@@ -1108,6 +1119,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
         ?? null,
       )
       setVisibleMonth(startOfMonthUtc(parseIsoDateToUtc(nextContext.schedule_block.start_date)))
+      return nextContext
     } catch (loadError) {
       if (!options.preserveError) {
         setError(loadError instanceof Error ? loadError.message : 'Unable to load the Schedule Build Workspace.')
@@ -1145,37 +1157,104 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
 
   const runningOptimizerRuns = (context?.optimizer_runs ?? []).filter((run) => run.status === 'RUNNING')
   const runningOptimizerRunIds = runningOptimizerRuns.map((run) => run.id).join(',')
+  const activeOptimizerSearches = Object.values(
+    runningOptimizerRuns.reduce<Record<string, OptimizerRun[]>>((groups, run) => {
+      const key = run.telemetry_group_id ?? `run-${run.id}`
+      groups[key] = [...(groups[key] ?? []), run]
+      return groups
+    }, {}),
+  )
 
   useEffect(() => {
     const versionId = context?.selected_version?.id
     if (!versionId || !runningOptimizerRuns.length) return
     let cancelled = false
+    let pollTimer: number | null = null
+    const polledGroupIds = new Set(
+      runningOptimizerRuns.flatMap((run) => run.telemetry_group_id ? [run.telemetry_group_id] : []),
+    )
     const poll = async () => {
       try {
         const responses = await Promise.all(runningOptimizerRuns.map(async (currentRun) => {
           const response = await fetch(`${API_BASE}/optimizer-runs/${currentRun.id}/?compact=1`, {
             credentials: 'include', cache: 'no-store',
           })
+          // Group cleanup deletes temporary lane rows as soon as the public
+          // winner is promoted. A missing polled row is therefore a normal
+          // completion handoff, even if this browser loaded before the lane
+          // was marked as internal.
+          if (response.status === 404) return null
           const run = await response.json().catch(() => null) as OptimizerRun | null
           if (!response.ok) throw new Error(apiError(run, 'Unable to refresh optimizer status.'))
           return run
         }))
         if (cancelled) return
+        if (responses.some((run) => run === null)) {
+          const refreshedContext = await fetchContext(versionId, {
+            preserveError: true,
+            quiet: true,
+            // A missing temporary lane means group finalization has committed.
+            // Load the active/default run so the promoted public winner replaces
+            // the source run in both page state and the URL.
+            optimizerRunId: null,
+          })
+          if (refreshedContext) {
+            const refreshedRunningRuns = (refreshedContext.optimizer_runs ?? []).filter(
+              (run) => run.status === 'RUNNING',
+            )
+            if (!refreshedRunningRuns.length) {
+              const promotedWinner = (refreshedContext.optimizer_runs ?? []).find(
+                (run) => (
+                  run.lane_group_winner
+                  && (!run.telemetry_group_id || polledGroupIds.has(run.telemetry_group_id))
+                ),
+              )
+              setNotice(
+                promotedWinner
+                  ? `Optimizer Run ${promotedWinner.run_number} completed.`
+                  : 'Optimizer search completed.',
+              )
+              setError((current) => (
+                current?.includes('No OptimizerRun matches the given query')
+                  ? null
+                  : current
+              ))
+            }
+          }
+          return
+        }
         const finishedRuns = responses.filter((run) => run && run.status !== 'RUNNING') as OptimizerRun[]
         if (finishedRuns.length) {
           setStoppingOptimizerRunIds((ids) => ids.filter((id) => !finishedRuns.some((run) => run.id === id)))
-          await fetchContext(versionId, {
+          const publicFinishedRuns = finishedRuns.filter((run) => !run.is_internal_lane)
+          if (!publicFinishedRuns.length) {
+            // A lane can become terminal just before the worker promotes the
+            // group winner and deletes its temporary rows. Keep polling the
+            // same lane IDs until cleanup returns 404; replacing workspace
+            // state here can otherwise end polling inside that short window.
+            return
+          }
+          const refreshedContext = await fetchContext(versionId, {
             preserveError: true,
             quiet: true,
-            optimizerRunId: selectedOptimizerRunIdRef.current,
+            optimizerRunId: null,
           })
-          const failed = finishedRuns.find((run) => run.status === 'FAILED')
+          const promotedWinner = (refreshedContext?.optimizer_runs ?? []).find(
+            (run) => run.lane_group_winner,
+          )
+          const failed = publicFinishedRuns.find((run) => run.status === 'FAILED')
           if (failed) {
             setError(failed.notes
               ? `Optimizer Run ${failed.run_number} did not complete. ${failed.notes}`
               : `Optimizer Run ${failed.run_number} did not complete. No failure reason was recorded.`)
+          } else if (promotedWinner) {
+            setNotice(`Optimizer Run ${promotedWinner.run_number} completed.`)
           } else {
-            setNotice(finishedRuns.map((run) => `Optimizer Run ${run.run_number} completed.`).join(' '))
+            setNotice(
+              publicFinishedRuns
+                .map((run) => `Optimizer Run ${run.run_number} completed.`)
+                .join(' '),
+            )
           }
           return
         }
@@ -1191,11 +1270,18 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
         }
       }
     }
-    void poll()
-    const timer = window.setInterval(() => void poll(), 3000)
+    const pollSerially = async () => {
+      await poll()
+      if (!cancelled) {
+        pollTimer = window.setTimeout(() => void pollSerially(), 3000)
+      }
+    }
+    void pollSerially()
     return () => {
       cancelled = true
-      window.clearInterval(timer)
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer)
+      }
     }
   // IDs deliberately represent the polling set; score updates must not recreate the interval.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1296,7 +1382,17 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
   }
 
   const selectedOptimizerRun = context?.selected_optimizer_run ?? null
-  const optimizerRuns = context?.optimizer_runs ?? []
+  const allOptimizerRuns = context?.optimizer_runs ?? []
+  const finalizedLaneGroupIds = new Set(
+    allOptimizerRuns
+      .filter((run) => run.lane_group_winner && run.telemetry_group_id)
+      .map((run) => run.telemetry_group_id as string),
+  )
+  const optimizerRuns = allOptimizerRuns.filter((run) => (
+    !run.telemetry_group_id
+    || !finalizedLaneGroupIds.has(run.telemetry_group_id)
+    || run.lane_group_winner
+  ))
   const isOptimizing = runningOptimizerRuns.length > 0
   const optimizerCapacity = context?.optimizer_capacity ?? {
     limit: 1,
@@ -1309,6 +1405,43 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
   const optimizerSourceRun = completedOptimizerRuns.find((run) => run.id === optimizerSourceRunId) ?? null
   const selectedRunForActions = completedOptimizerRuns.find((run) => run.id === selectedOptimizerRunId)
     ?? selectedOptimizerRun
+
+  useEffect(() => {
+    setSchedulerCommentDraft(selectedRunForActions?.scheduler_comment ?? '')
+  }, [selectedRunForActions?.id, selectedRunForActions?.scheduler_comment])
+
+  const saveSchedulerComment = async () => {
+    if (!selectedRunForActions?.is_active || !isCompletedOptimizerRun(selectedRunForActions)) return
+    try {
+      setIsSavingSchedulerComment(true)
+      setError(null)
+      setNotice(null)
+      const response = await fetch(`${API_BASE}/optimizer-runs/${selectedRunForActions.id}/`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scheduler_comment: schedulerCommentDraft }),
+      })
+      const data = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(apiError(data, 'Unable to save scheduler comment.'))
+      const updatedRun = data as OptimizerRun
+      setSchedulerCommentDraft(updatedRun.scheduler_comment ?? '')
+      setContext((current) => current ? {
+        ...current,
+        optimizer_runs: (current.optimizer_runs ?? []).map((run) => (
+          run.id === updatedRun.id ? { ...run, ...updatedRun } : run
+        )),
+        selected_optimizer_run: current.selected_optimizer_run?.id === updatedRun.id
+          ? { ...current.selected_optimizer_run, ...updatedRun }
+          : current.selected_optimizer_run,
+      } : current)
+      setNotice(updatedRun.scheduler_comment ? 'Scheduler comment saved.' : 'Scheduler comment cleared.')
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Unable to save scheduler comment.')
+    } finally {
+      setIsSavingSchedulerComment(false)
+    }
+  }
   const recalculateTargetRun = optimizerRecalculateTarget(
     optimizerStartMode,
     optimizerSourceRun,
@@ -1964,6 +2097,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
             max_runtime_minutes: optimizerMaxRuntimeMinutes,
             optimization_focus: optimizerFocus,
             optimizer_engine: 'V2',
+            lane_race: true,
             search_token: crypto.randomUUID(),
             background: true,
           }),
@@ -1974,8 +2108,14 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
         throw new Error(apiError(data, 'Unable to run optimizer.'))
       }
 
-      const queuedRun = data as OptimizerRun & { message?: string }
-      setNotice(queuedRun.message ?? `Optimizer Run ${queuedRun.run_number} started. You may leave this page.`)
+      const queuedSearch = data as {
+        optimizer_runs?: OptimizerRun[]
+        message?: string
+      }
+      setNotice(
+        queuedSearch.message
+        ?? 'Optimizer search started. You may leave this page.',
+      )
     } catch (optimizeError) {
       optimizeErrorMessage = optimizeError instanceof Error ? optimizeError.message : 'Unable to run optimizer.'
       setError(optimizeErrorMessage)
@@ -2012,6 +2152,10 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
       setError(error instanceof Error ? error.message : 'Unable to request Stop.')
       setStoppingOptimizerRunIds((ids) => ids.filter((id) => id !== runId))
     }
+  }
+
+  const stopOptimizerSearch = async (runs: OptimizerRun[]) => {
+    await Promise.all(runs.map((run) => stopOptimizer(run.id)))
   }
 
   const recalculateScore = async () => {
@@ -2396,6 +2540,8 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
         : optimizerStartMode === 'ORIGINAL_PUBLISHED_SCHEDULE'
           && !context.selected_version?.has_original_published_snapshot
           ? 'No original published schedule is available.'
+          : optimizerCapacity.available_slots < OPTIMIZER_LANE_COUNT
+            ? 'Another optimizer search is already in progress.'
           : null
   // Keep preflight-rejected actions clickable so selecting Run Optimizer always
   // results in either a request/loading state or a visible explanation.
@@ -2656,12 +2802,12 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
                 type="button"
                 className="primary-action"
                 onClick={runOptimizer}
-                disabled={!canOptimize || !canOptimizeBuild || isBuildMutationBusy || isOptimizerPreflightLoading || Boolean(optimizerPreflight?.has_conflicts) || Boolean(selectedRunForActions?.has_pending_manual_changes) || optimizerCapacity.available_slots < 1}
+                disabled={!canOptimize || !canOptimizeBuild || isBuildMutationBusy || isOptimizerPreflightLoading || Boolean(optimizerPreflight?.has_conflicts) || Boolean(selectedRunForActions?.has_pending_manual_changes) || optimizerCapacity.available_slots < OPTIMIZER_LANE_COUNT}
               >
                 {isLaunchingOptimizer
                   ? 'Starting...'
-                  : optimizerCapacity.available_slots < 1
-                    ? `${optimizerCapacity.limit} Optimizers Running`
+                  : optimizerCapacity.available_slots < OPTIMIZER_LANE_COUNT
+                    ? 'Optimizer Search Running'
                     : optimizerStartMode === 'CURRENT_SCHEDULE'
                       ? 'Run Optimizer from Current Live Schedule'
                       : optimizerStartMode === 'PREVIOUS_OPTIMIZER_RUN'
@@ -2671,7 +2817,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
                         : 'Run Optimizer from Fresh Fill'}
               </button>
               <span className="optimizer-capacity-label">
-                {optimizerCapacity.running_count} of {optimizerCapacity.limit} optimizer slots in use
+                {isOptimizing ? 'Optimizer search in progress' : 'Ready to start optimizer search'}
               </span>
             </div>
             <button
@@ -2687,24 +2833,39 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
           </div>
         </div>
 
-        {runningOptimizerRuns.length > 0 && (
+        {activeOptimizerSearches.length > 0 && (
           <div className="optimizer-active-runs" aria-live="polite">
-            {runningOptimizerRuns.map((run) => {
-              const startedAtMs = run.started_at ? Date.parse(run.started_at) : Number.NaN
+            {activeOptimizerSearches.map((runs) => {
+              const run = runs[0]
+              const startedAtValues = runs
+                .map((item) => item.started_at ? Date.parse(item.started_at) : Number.NaN)
+                .filter(Number.isFinite)
+              const startedAtMs = startedAtValues.length
+                ? Math.min(...startedAtValues)
+                : Number.NaN
               const elapsedSeconds = Number.isFinite(startedAtMs)
                 ? Math.max(0, Math.floor((optimizerClockMs - startedAtMs) / 1000))
                 : null
-              const stopping = stoppingOptimizerRunIds.includes(run.id)
+              const liveScores = runs.flatMap((item) => {
+                if (item.live_best_score === null || item.live_best_score === undefined) return []
+                const score = Number(item.live_best_score)
+                return Number.isFinite(score) ? [score] : []
+              })
+              const bestLiveScore = liveScores.length ? Math.min(...liveScores) : null
+              const stopping = runs.every((item) => stoppingOptimizerRunIds.includes(item.id))
               return (
-                <div className="optimizer-active-run" key={run.id}>
+                <div
+                  className="optimizer-active-run optimizer-lane-search"
+                  key={run.telemetry_group_id ?? run.id}
+                >
                   <div>
-                    <strong>Run {run.run_number}</strong>
+                    <strong>Optimizer Search</strong>
                     <span>{run.start_mode === 'FRESH_FILL'
                       ? 'Fresh Fill'
                       : run.start_mode === 'ORIGINAL_PUBLISHED_SCHEDULE'
                         ? 'Original Published Schedule'
                         : `From Run ${run.started_from_run_number ?? '—'}`}</span>
-                    {(run.run_kind === 'OPTIMIZER_V2' || run.run_kind === 'OPTIMIZER_V2_TEST') && <span>Atlas V2</span>}
+                    <span>Search in progress</span>
                     {run.optimization_focus === 'DISTRIBUTION' && <span>Facility/Shift distribution focus</span>}
                   </div>
                   <div>
@@ -2712,17 +2873,17 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
                       {elapsedSeconds === null ? 'Queued' : `Elapsed: ${formatElapsedTime(elapsedSeconds)}`}
                     </span>
                     <span className="optimizer-live-best-score">
-                      Best verified penalty: {run.live_best_score === null || run.live_best_score === undefined
+                      Best verified penalty: {bestLiveScore === null
                         ? run.run_kind === 'OPTIMIZER_V2' || run.run_kind === 'OPTIMIZER_V2_TEST'
                           ? run.start_mode === 'FRESH_FILL'
                             ? 'Building first complete schedule…'
                             : `Searching from ${formatScore(run.initial_score)}…`
                           : 'Building first complete schedule…'
-                        : formatScore(run.live_best_score)}
+                        : formatScore(bestLiveScore)}
                     </span>
                   </div>
-                  <button type="button" onClick={() => void stopOptimizer(run.id)} disabled={stopping}>
-                    {stopping ? 'Stopping — saving best…' : 'Stop and Keep Best'}
+                  <button type="button" onClick={() => void stopOptimizerSearch(runs)} disabled={stopping}>
+                    {stopping ? 'Stopping…' : 'Stop'}
                   </button>
                 </div>
               )
@@ -3242,6 +3403,25 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
                     />
                   </label>
                   <div>
+                    {run.scheduler_comment?.trim() && (
+                      <span
+                        className="optimizer-run-comment-indicator"
+                        tabIndex={0}
+                        aria-label={`Scheduler comment for Run ${run.run_number}`}
+                      >
+                        <span aria-hidden="true">💬</span>
+                        <span className="optimizer-run-comment-popover" role="tooltip">
+                          <strong>Scheduler comment</strong>
+                          <span>{run.scheduler_comment}</span>
+                          {run.scheduler_comment_updated_by_name && (
+                            <small>
+                              Updated by {run.scheduler_comment_updated_by_name}
+                              {run.scheduler_comment_updated_at ? ` · ${formatTimestamp(run.scheduler_comment_updated_at)}` : ''}
+                            </small>
+                          )}
+                        </span>
+                      </span>
+                    )}
                     <strong>Run {run.run_number}</strong>
                     {run.is_published && <strong>Published</strong>}
                     <span>{optimizerRunStatusLabel(run)}</span>
@@ -3353,6 +3533,32 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
             >
               {showScoreDetails ? 'Hide score details' : 'Show score details'}
             </button>
+            {selectedRunForActions?.is_active && isCompletedOptimizerRun(selectedRunForActions) && (
+              <div className="optimizer-run-comment-editor">
+                <label htmlFor={`optimizer-run-comment-${selectedRunForActions.id}`}>
+                  Active Run comment
+                </label>
+                <textarea
+                  id={`optimizer-run-comment-${selectedRunForActions.id}`}
+                  value={schedulerCommentDraft}
+                  onChange={(event) => setSchedulerCommentDraft(event.target.value)}
+                  maxLength={2000}
+                  rows={1}
+                  placeholder="Scheduler notes about this run"
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => void saveSchedulerComment()}
+                  disabled={
+                    isSavingSchedulerComment
+                    || schedulerCommentDraft.trim() === (selectedRunForActions.scheduler_comment ?? '').trim()
+                  }
+                >
+                  {isSavingSchedulerComment ? 'Saving...' : 'Save comment'}
+                </button>
+              </div>
+            )}
             {optimizerSummary.workload_summary?.length ? (
               <button
                 type="button"

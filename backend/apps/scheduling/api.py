@@ -42,6 +42,7 @@ from .models import (
     Contract,
     ContractUserAssignment,
     DomainShiftConfiguration,
+    OptimizerLaneSearch,
     OptimizerRun,
     OptimizerControl,
     PublishedShiftBackdate,
@@ -5262,7 +5263,10 @@ def _default_optimizer_run(version):
     active_run = _active_optimizer_run(version)
     if active_run is not None:
         return active_run
-    return version.optimizer_runs.filter(status=OptimizerRun.Status.COMPLETED).order_by('-run_number').first()
+    return version.optimizer_runs.filter(
+        status=OptimizerRun.Status.COMPLETED,
+        is_internal_lane=False,
+    ).order_by('-run_number').first()
 
 
 def _get_optimizer_run_for_version(version, run_id):
@@ -5574,6 +5578,10 @@ def schedule_block_build_context(request, block_id):
             'optimizer_runs': (
                 OptimizerRunHistorySerializer(
                     selected_version.optimizer_runs
+                    .filter(
+                        Q(is_internal_lane=False)
+                        | Q(status=OptimizerRun.Status.RUNNING)
+                    )
                     .select_related('copied_from_run', 'control', 'schedule_version', 'created_by')
                     .annotate(runtime_seconds_value=Cast('optimizer_summary__runtime_seconds', FloatField()))
                     .defer('optimizer_summary', 'optimizer_debug', 'score_breakdown')
@@ -5816,6 +5824,7 @@ def _optimizer_start_options(request, version):
                 id=int(run_id),
                 schedule_version=version,
                 status=OptimizerRun.Status.COMPLETED,
+                is_internal_lane=False,
             )
         except (TypeError, ValueError, OptimizerRun.DoesNotExist):
             error_field = (
@@ -6211,6 +6220,7 @@ def schedule_version_optimizer_runs(request, version_id):
     _cleanup_stale_optimizer_runs(version)
     runs = (
         OptimizerRun.objects.filter(schedule_version=version)
+        .filter(Q(is_internal_lane=False) | Q(status=OptimizerRun.Status.RUNNING))
         .select_related('created_by')
         .order_by('-run_number')
     )
@@ -6289,6 +6299,11 @@ def schedule_version_run_optimizer(request, version_id):
         token = UUID(str(token)) if token else UUID(int=secrets.randbits(128))
     except ValueError:
         return Response({'detail': 'Invalid search token.'}, status=400)
+    lane_race = bool(request.data.get('lane_race'))
+    lane_count = 6 if lane_race else 1
+    telemetry_group_id = (
+        UUID(int=secrets.randbits(128)) if lane_race else None
+    )
     OptimizerControl.objects.filter(
         schedule_version=version,
         started_at__isnull=True,
@@ -6324,20 +6339,25 @@ def schedule_version_run_optimizer(request, version_id):
                 ).order_by('run_number').values_list('id', flat=True)
             )
             concurrency_limit = _optimizer_concurrency_limit()
-            if len(running_runs) >= concurrency_limit:
+            if len(running_runs) + lane_count > concurrency_limit:
                 return Response({
-                    'detail': (
-                        f'This schedule version already has {len(running_runs)} optimizer '
-                        f'run(s) in progress; the limit is {concurrency_limit}.'
-                    ),
+                    'detail': 'Another optimizer search is already in progress.',
                     'optimizer_run_ids': running_runs,
-                    'optimizer_run_id': running_runs[0],
+                    'optimizer_run_id': running_runs[0] if running_runs else None,
                     'optimizer_concurrency_limit': concurrency_limit,
                 }, status=status.HTTP_409_CONFLICT)
             latest_number = (
                 OptimizerRun.objects.filter(schedule_version=locked_version)
                 .order_by('-run_number').values_list('run_number', flat=True).first() or 0
             )
+            if lane_race:
+                OptimizerLaneSearch.objects.create(
+                    id=telemetry_group_id,
+                    schedule_version=locked_version,
+                    created_by=request.user,
+                    public_run_number=latest_number + 1,
+                    lane_count=lane_count,
+                )
             if start_mode == OptimizerRun.StartMode.ORIGINAL_PUBLISHED_SCHEDULE:
                 locked_open_ids = list(
                     (locked_version.original_published_snapshot or {}).get(
@@ -6365,56 +6385,76 @@ def schedule_version_run_optimizer(request, version_id):
                 else dict(source_run.backdated_shift_template_revisions or {})
                 if source_run is not None else {}
             )
-            optimizer_run = OptimizerRun.objects.create(
-                schedule_version=locked_version,
-                shift_configuration_revision=locked_version.shift_configuration_revision,
-                run_number=latest_number + 1,
-                created_by=request.user,
-                status=OptimizerRun.Status.RUNNING,
-                seed=seed if seed is not None else secrets.randbits(63),
-                start_mode=start_mode,
-                started_from_run=(
-                    source_run
-                    if start_mode == OptimizerRun.StartMode.CURRENT_SCHEDULE
-                    else None
-                ),
-                started_from_run_number=(
-                    source_run.run_number
-                    if start_mode == OptimizerRun.StartMode.CURRENT_SCHEDULE
-                    and source_run is not None
-                    else None
-                ),
-                # The copied assignments are authoritatively rescored against
-                # the current constraints before this value is populated.
-                initial_score=None,
-                max_runtime_seconds=max_runtime_seconds or 120 * 60,
-                optimization_focus=optimization_focus,
-                run_kind=(
-                    V2_RUN_KIND
-                    if optimizer_engine == 'V2'
-                    else 'OPTIMIZER'
-                ),
-                optimizer_revision=optimizer_revision,
-                scoring_revision=scoring_revision,
-                optimizer_commit=code_release_identifier(),
-                locked_open_shift_instance_ids=locked_open_ids,
-                suppressed_shift_instance_ids=suppressed_ids,
-                backdated_shift_template_revisions=backdated_revisions,
-            )
-            OptimizerControl.objects.create(
-                token=token,
-                schedule_version=locked_version,
-                created_by=request.user,
-                optimizer_run=optimizer_run,
-                source_run=source_run,
-            )
+            created_runs = []
+            for lane_index in range(lane_count):
+                lane_seed = (
+                    (int(seed) + lane_index) % (1 << 63)
+                    if seed is not None else secrets.randbits(63)
+                )
+                optimizer_run = OptimizerRun.objects.create(
+                    schedule_version=locked_version,
+                    shift_configuration_revision=locked_version.shift_configuration_revision,
+                    run_number=latest_number + lane_index + 1,
+                    created_by=request.user,
+                    status=OptimizerRun.Status.RUNNING,
+                    seed=lane_seed,
+                    start_mode=start_mode,
+                    started_from_run=(
+                        source_run
+                        if start_mode == OptimizerRun.StartMode.CURRENT_SCHEDULE
+                        else None
+                    ),
+                    started_from_run_number=(
+                        source_run.run_number
+                        if start_mode == OptimizerRun.StartMode.CURRENT_SCHEDULE
+                        and source_run is not None
+                        else None
+                    ),
+                    # Every lane independently rescored the same current source
+                    # before search; no lane shares candidates or assignments.
+                    initial_score=None,
+                    max_runtime_seconds=max_runtime_seconds or 120 * 60,
+                    optimization_focus=optimization_focus,
+                    run_kind=(
+                        V2_RUN_KIND
+                        if optimizer_engine == 'V2'
+                        else 'OPTIMIZER'
+                    ),
+                    optimizer_revision=optimizer_revision,
+                    scoring_revision=scoring_revision,
+                    optimizer_commit=code_release_identifier(),
+                    locked_open_shift_instance_ids=locked_open_ids,
+                    suppressed_shift_instance_ids=suppressed_ids,
+                    backdated_shift_template_revisions=backdated_revisions,
+                    telemetry_group_id=telemetry_group_id,
+                    is_internal_lane=lane_race,
+                    lane_index=lane_index + 1 if lane_race else None,
+                )
+                OptimizerControl.objects.create(
+                    token=(
+                        token if lane_index == 0
+                        else UUID(int=secrets.randbits(128))
+                    ),
+                    schedule_version=locked_version,
+                    created_by=request.user,
+                    optimizer_run=optimizer_run,
+                    source_run=source_run,
+                )
+                created_runs.append(optimizer_run)
     except IntegrityError:
         return Response(
             {'detail': 'The optimizer run could not be numbered safely. Please try again.'},
             status=409,
         )
-    payload = OptimizerRunSerializer(optimizer_run).data
-    payload['message'] = 'Optimizer queued. You may leave this page; the search will continue.'
+    if lane_race:
+        payload = {
+            'optimizer_runs': OptimizerRunSerializer(created_runs, many=True).data,
+            'telemetry_group_id': str(telemetry_group_id),
+            'message': 'Optimizer search queued. Atlas will retain the best result.',
+        }
+    else:
+        payload = OptimizerRunSerializer(created_runs[0]).data
+        payload['message'] = 'Optimizer queued. You may leave this page; the search will continue.'
     return Response(payload, status=status.HTTP_202_ACCEPTED)
 
 
@@ -6727,7 +6767,7 @@ def optimizer_run_save_manual_changes_as_new(request, run_id):
     }, status=status.HTTP_201_CREATED)
 
 
-@api_view(['GET', 'DELETE'])
+@api_view(['GET', 'PATCH', 'DELETE'])
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
 def optimizer_run_detail(request, run_id):
@@ -6737,6 +6777,33 @@ def optimizer_run_detail(request, run_id):
     )
     if not _can_manage_build_workspace(request.user, optimizer_run.schedule_version.domain):
         return _build_workspace_forbidden_response()
+    if request.method == 'PATCH':
+        if optimizer_run.status != OptimizerRun.Status.COMPLETED or not optimizer_run.is_active:
+            return Response(
+                {'detail': 'Scheduler comments can only be edited on the active completed run.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        comment = request.data.get('scheduler_comment', '')
+        if not isinstance(comment, str):
+            return Response(
+                {'detail': 'scheduler_comment must be text.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        comment = comment.strip()
+        if len(comment) > 2000:
+            return Response(
+                {'detail': 'Scheduler comments cannot exceed 2000 characters.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        optimizer_run.scheduler_comment = comment
+        optimizer_run.scheduler_comment_updated_at = timezone.now()
+        optimizer_run.scheduler_comment_updated_by = request.user
+        optimizer_run.save(update_fields=[
+            'scheduler_comment',
+            'scheduler_comment_updated_at',
+            'scheduler_comment_updated_by',
+        ])
+        return Response(OptimizerRunHistorySerializer(optimizer_run).data)
     if request.method == 'DELETE':
         if (
             optimizer_run.schedule_version.status != ScheduleVersion.Status.BUILD

@@ -510,6 +510,7 @@ class OptimizerRunSerializer(serializers.ModelSerializer):
     live_best_score = serializers.SerializerMethodField()
     is_published = serializers.SerializerMethodField()
     has_pending_manual_changes = serializers.SerializerMethodField()
+    scheduler_comment_updated_by_name = serializers.SerializerMethodField()
 
     def get_started_at(self, obj):
         try:
@@ -539,6 +540,12 @@ class OptimizerRunSerializer(serializers.ModelSerializer):
             or obj.created_by.email
             or obj.created_by.username
         )
+
+    def get_scheduler_comment_updated_by_name(self, obj):
+        user = obj.scheduler_comment_updated_by
+        if user is None:
+            return None
+        return user.get_full_name().strip() or user.email or user.username
 
     class Meta:
         model = OptimizerRun
@@ -560,6 +567,9 @@ class OptimizerRunSerializer(serializers.ModelSerializer):
             'optimizer_summary',
             'optimizer_debug',
             'notes',
+            'scheduler_comment',
+            'scheduler_comment_updated_at',
+            'scheduler_comment_updated_by_name',
             'is_active',
             'is_published',
             'score_is_stale',
@@ -580,6 +590,11 @@ class OptimizerRunSerializer(serializers.ModelSerializer):
             'completion_score',
             'completion_score_breakdown',
             'completion_scoring_revision',
+            'telemetry_group_id',
+            'is_internal_lane',
+            'lane_index',
+            'lane_prune_checkpoint_minutes',
+            'lane_group_winner',
             'has_pending_manual_changes',
         ]
         read_only_fields = fields
@@ -596,6 +611,7 @@ class OptimizerRunHistorySerializer(serializers.ModelSerializer):
     is_published = serializers.SerializerMethodField()
     created_by_name = serializers.SerializerMethodField()
     has_pending_manual_changes = serializers.SerializerMethodField()
+    scheduler_comment_updated_by_name = serializers.SerializerMethodField()
 
     def get_has_pending_manual_changes(self, obj):
         return bool(obj.manual_edit_snapshot)
@@ -625,6 +641,12 @@ class OptimizerRunHistorySerializer(serializers.ModelSerializer):
             or obj.created_by.email
             or obj.created_by.username
         )
+
+    def get_scheduler_comment_updated_by_name(self, obj):
+        user = obj.scheduler_comment_updated_by
+        if user is None:
+            return None
+        return user.get_full_name().strip() or user.email or user.username
 
     def get_runtime_seconds(self, obj):
         annotated_runtime = getattr(obj, 'runtime_seconds_value', None)
@@ -654,8 +676,16 @@ class OptimizerRunHistorySerializer(serializers.ModelSerializer):
             'completion_score',
             'completion_score_breakdown',
             'completion_scoring_revision',
+            'telemetry_group_id',
+            'is_internal_lane',
+            'lane_index',
+            'lane_prune_checkpoint_minutes',
+            'lane_group_winner',
             'runtime_seconds',
             'notes',
+            'scheduler_comment',
+            'scheduler_comment_updated_at',
+            'scheduler_comment_updated_by_name',
             'has_pending_manual_changes',
         ]
         read_only_fields = fields

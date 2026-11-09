@@ -560,13 +560,15 @@ select option:checked{
 .optimizer-recalculate-button{align-self:flex-start}
 .optimizer-action-buttons{display:flex;align-items:flex-start;gap:8px;margin-right:clamp(0px,2vw,28px);white-space:nowrap}
 .optimizer-capacity-label{font-size:11px;color:var(--text-muted);text-align:center}
-.optimizer-active-runs{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:8px;margin-top:4px}
-.optimizer-active-run{display:grid;grid-template-columns:minmax(90px,.7fr) minmax(190px,1.5fr) auto;align-items:center;gap:12px;padding:9px 10px;border:1px solid #536985;border-radius:8px;background:#18263a}
+.optimizer-active-runs{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:4px}
+.optimizer-active-run{display:grid;grid-template-columns:minmax(82px,.7fr) minmax(0,1.5fr) auto;align-items:center;gap:10px;min-width:0;overflow:hidden;padding:9px 10px;border:1px solid #536985;border-radius:8px;background:#18263a}
 .optimizer-active-run>div{display:flex;flex-direction:column;gap:2px;min-width:0}
 .optimizer-active-run strong{color:#fff}
 .optimizer-active-run span{font-size:12px;color:#c9d8ea;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.optimizer-active-run button{white-space:nowrap}
-@media (max-width:800px){.optimizer-active-run{grid-template-columns:1fr}.optimizer-active-run button{justify-self:start}}
+.optimizer-active-run button{min-width:52px;white-space:nowrap}
+.optimizer-lane-search{grid-column:1/-1}
+@media (max-width:1400px){.optimizer-active-runs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:820px){.optimizer-active-runs{grid-template-columns:1fr}.optimizer-active-run{grid-template-columns:minmax(82px,.7fr) minmax(0,1.5fr) auto}}
 .optimizer-elapsed-time{color:#dbeafe;font-size:12px;font-variant-numeric:tabular-nums;text-align:center;line-height:1.2}
 .optimizer-live-best-score{color:#bbf7d0;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;text-align:center;line-height:1.2}
 .build-workspace-maintenance-actions .optimizer-action-message{flex:1 1 280px;max-width:none}
@@ -588,6 +590,13 @@ select option:checked{
 .optimizer-run-row>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
 .optimizer-run-row .optimizer-run-row-actions{flex-wrap:nowrap;flex:0 0 auto}
 .optimizer-run-row span{color:var(--muted);font-size:12px}
+.optimizer-run-comment-indicator{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:22px;height:22px;border:1px solid rgba(129,140,248,.6);border-radius:999px;background:rgba(79,70,229,.18);color:#c7d2fe!important;cursor:help}
+.optimizer-run-comment-indicator>span[aria-hidden="true"]{color:inherit;font-size:12px;line-height:1}
+.optimizer-run-comment-popover{position:absolute;z-index:30;left:0;bottom:calc(100% + 7px);display:none!important;width:min(360px,70vw);padding:9px 10px;border:1px solid rgba(129,140,248,.55);border-radius:7px;background:#172033;box-shadow:0 10px 28px rgba(0,0,0,.35);color:#f8fafc!important;font-size:12px!important;line-height:1.4;white-space:pre-wrap}
+.optimizer-run-comment-popover strong,.optimizer-run-comment-popover span,.optimizer-run-comment-popover small{display:block;color:inherit!important}
+.optimizer-run-comment-popover strong{margin-bottom:4px}
+.optimizer-run-comment-popover small{margin-top:6px;color:#cbd5e1!important;font-size:10px}
+.optimizer-run-comment-indicator:hover .optimizer-run-comment-popover,.optimizer-run-comment-indicator:focus .optimizer-run-comment-popover,.optimizer-run-comment-indicator:focus-within .optimizer-run-comment-popover{display:block!important}
 .optimizer-run-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
 .optimizer-summary-grid,.optimizer-extra-grid{display:grid;grid-template-columns:repeat(6,minmax(104px,1fr));gap:6px}
 .optimizer-start-control{display:flex;align-items:flex-end;gap:8px;min-width:0}.optimizer-start-control .facility-field{min-width:180px}
@@ -610,8 +619,13 @@ select option:checked{
 .optimizer-summary-grid>div,.optimizer-extra-grid>div{display:grid;gap:2px;min-width:0;padding:6px 8px;border:1px solid rgba(255,255,255,0.07);border-radius:6px;background:rgba(255,255,255,0.025)}
 .optimizer-summary-grid span,.optimizer-extra-grid span{color:var(--muted);font-size:10px;line-height:1.2}
 .optimizer-summary-grid strong,.optimizer-extra-grid strong{font-size:14px;line-height:1.2}
-.optimizer-detail-actions{display:flex;gap:8px;flex-wrap:wrap}
+.optimizer-detail-actions{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap}
 .optimizer-detail-actions .secondary{min-height:30px;padding:5px 9px}
+.optimizer-run-comment-editor{display:grid;grid-template-columns:auto minmax(220px,1fr) auto;align-items:end;gap:6px;flex:1 1 520px;min-width:min(100%,360px)}
+.optimizer-run-comment-editor label{align-self:center;color:var(--muted);font-size:11px;font-weight:700;white-space:nowrap}
+.optimizer-run-comment-editor textarea{width:100%;min-height:30px;max-height:84px;padding:5px 8px;resize:vertical;font:inherit;font-size:12px;line-height:18px}
+.optimizer-run-comment-editor button{white-space:nowrap}
+@media (max-width:760px){.optimizer-run-comment-editor{grid-template-columns:1fr auto;flex-basis:100%}.optimizer-run-comment-editor label{grid-column:1/-1}.optimizer-run-comment-popover{position:fixed;left:16px;right:16px;bottom:16px;width:auto}}
 .optimizer-workload-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:6px;max-height:min(260px,45vh);overflow:auto;padding:2px}
 .optimizer-workload-item{display:grid;gap:3px;min-width:0;padding:7px 9px;border:1px solid rgba(255,255,255,0.08);border-radius:6px;background:rgba(255,255,255,0.025);font-size:12px;line-height:1.25}
 .optimizer-workload-item>div{display:flex;align-items:baseline;gap:6px;min-width:0}
@@ -661,6 +675,15 @@ select option:checked{
 .violation-summary-table{min-width:860px}
 .violation-summary-table tfoot th{border-top:2px solid var(--border);text-align:right}
 .violation-summary-table tfoot th:last-child{text-align:left}
+.violation-summary-hover-trigger{min-width:24px;padding:2px 6px;border-bottom:1px dotted #b45309;color:#92400e;font-weight:800;text-align:center;cursor:help}
+.violation-summary-hover-row{cursor:help}
+.violation-summary-hover-row:hover td{background:#fff7e6}
+.violation-summary-hover-popup{display:grid;position:fixed;z-index:1000;width:min(390px,calc(100vw - 24px));max-height:340px;overflow:auto;gap:8px;padding:11px;border:1px solid #d97706;border-radius:9px;background:#fffaf0;color:#172033;box-shadow:0 16px 40px rgba(15,23,42,.24)}
+.violation-summary-hover-popup>strong{font-size:12px}
+.violation-summary-hover-popup>p{margin:0;color:#475569;font-size:11px;line-height:1.4}
+.violation-summary-hover-item{display:grid;grid-template-columns:minmax(100px,.8fr) minmax(150px,1.4fr);gap:10px;padding-top:7px;border-top:1px solid #fde7bd;font-size:11px;line-height:1.35}
+.violation-summary-hover-item b{color:#172033}
+.violation-summary-hover-item span{color:#475569}
 .violation-user-list{display:flex;flex-direction:column;gap:16px}
 .violation-user-section{border:1px solid var(--border);border-radius:8px;background:var(--panel);padding:14px}
 .violation-user-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px}
@@ -1683,6 +1706,10 @@ select option {
 .schedule-light-theme .optimizer-run-selector-panel,
 .schedule-light-theme .optimizer-summary-card{border-color:#dbe2ea;background:#f8fafc;box-shadow:none}
 .schedule-light-theme .optimizer-score-stale{justify-self:stretch;padding:7px 10px;border-color:#f59e0b;border-radius:8px;background:#fffbeb;color:#92400e;font-size:12px;font-weight:700;line-height:1.4}
+.schedule-light-theme .optimizer-run-comment-indicator{border-color:#6366f1;background:#eef2ff;color:#3730a3!important}
+.schedule-light-theme .optimizer-run-comment-popover{border-color:#818cf8;background:#fff;color:#172033!important;box-shadow:0 10px 28px rgba(15,23,42,.18)}
+.schedule-light-theme .optimizer-run-comment-popover small{color:#64748b!important}
+.schedule-light-theme .optimizer-run-comment-editor label{color:#475569}
 .schedule-light-theme .stats-totals,
 .schedule-light-theme .stats-shift-list,
 .schedule-light-theme .group-stats-list,

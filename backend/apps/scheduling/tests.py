@@ -5410,6 +5410,75 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             OptimizerRun.objects.filter(schedule_version=version).exists(),
         )
 
+    @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6)
+    def test_lane_race_queues_six_independent_runs_from_one_source(self):
+        version = self._create_build_version()
+        source = OptimizerRun.objects.create(
+            schedule_version=version,
+            run_number=1,
+            created_by=self.scheduler_user,
+            status=OptimizerRun.Status.COMPLETED,
+            final_score=Decimal('1000'),
+            is_active=True,
+        )
+
+        response = self.client.post(
+            f'/api/schedule-versions/{version.id}/run-optimizer/',
+            data={
+                'background': True,
+                'lane_race': True,
+                'seed': 2200,
+                'start_mode': OptimizerRun.StartMode.CURRENT_SCHEDULE,
+                'source_run_id': source.id,
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 202)
+        payload = response.json()
+        self.assertEqual(len(payload['optimizer_runs']), 6)
+        lanes = list(
+            OptimizerRun.objects.filter(
+                schedule_version=version,
+                telemetry_group_id=payload['telemetry_group_id'],
+            ).order_by('run_number')
+        )
+        self.assertEqual([lane.run_number for lane in lanes], [2, 3, 4, 5, 6, 7])
+        self.assertEqual([lane.seed for lane in lanes], [2200, 2201, 2202, 2203, 2204, 2205])
+        self.assertTrue(all(lane.is_internal_lane for lane in lanes))
+        self.assertEqual([lane.lane_index for lane in lanes], [1, 2, 3, 4, 5, 6])
+        self.assertTrue(all(lane.started_from_run_id == source.id for lane in lanes))
+        self.assertEqual(
+            OptimizerControl.objects.filter(optimizer_run__in=lanes).count(),
+            6,
+        )
+
+    @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6)
+    def test_lane_race_requires_all_six_slots(self):
+        version = self._create_build_version()
+        OptimizerRun.objects.create(
+            schedule_version=version,
+            run_number=1,
+            created_by=self.scheduler_user,
+            status=OptimizerRun.Status.RUNNING,
+        )
+
+        response = self.client.post(
+            f'/api/schedule-versions/{version.id}/run-optimizer/',
+            data={'background': True, 'lane_race': True},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json()['detail'],
+            'Another optimizer search is already in progress.',
+        )
+        self.assertEqual(
+            OptimizerRun.objects.filter(schedule_version=version).count(),
+            1,
+        )
+
     @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=2)
     def test_background_optimizer_accepts_two_independent_runs_and_rejects_third(self):
         self.client.post(
@@ -5849,7 +5918,10 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
                 'final_score': 0,
             }
 
+        published_scores = []
+
         def return_search(_command_name, **kwargs):
+            self.assertEqual(published_scores, [0.0])
             kwargs['stdout'].write(json.dumps({
                 'swaps': [],
                 'wall_seconds': 0.25,
@@ -5871,6 +5943,9 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
                 optimizer_run=v2_run,
                 source_run=None,
                 created_by=self.scheduler_user,
+                progress_callback=lambda score, **_kwargs: (
+                    published_scores.append(float(score))
+                ),
             )
 
         v2_run.refresh_from_db()
@@ -5931,6 +6006,7 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             v2_run.seed, MULTISTART_FRESH_FILL_CANDIDATE_COUNT,
         )
         selected_seed = seeds[5]
+        published_scores = []
 
         def bootstrap(_version, **kwargs):
             physician = (
@@ -5980,6 +6056,7 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
                 version,
                 optimizer_run=v2_run,
                 created_by=self.scheduler_user,
+                progress_callback=published_scores.append,
             )
 
         self.assertEqual(constructor.call_count, 6)
@@ -5995,6 +6072,7 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             summary['multi_start']['selected_seed'], selected_seed,
         )
         self.assertEqual(summary['multi_start']['selected_score'], 100)
+        self.assertEqual(published_scores, [Decimal('200'), Decimal('100')])
         self.assertEqual(
             list(
                 ScheduleShiftAssignment.objects.filter(optimizer_run=v2_run)
@@ -6386,6 +6464,8 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
 
         def complete_v2(_version, **kwargs):
             run = kwargs['optimizer_run']
+            kwargs['progress_callback'](100)
+            kwargs['progress_callback'](90, force=True)
             run.status = OptimizerRun.Status.COMPLETED
             run.final_score = 90
             run.save(update_fields=['status', 'final_score'])
@@ -6403,6 +6483,13 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
 
         queued_run.refresh_from_db()
         self.assertEqual(queued_run.status, OptimizerRun.Status.COMPLETED)
+        self.assertGreaterEqual(len(queued_run.trajectory_telemetry), 2)
+        self.assertEqual(
+            queued_run.trajectory_telemetry[0]['best_verified_score'], 100.0,
+        )
+        self.assertEqual(
+            queued_run.trajectory_telemetry[-1]['best_verified_score'], 90.0,
+        )
         optimize_v2.assert_called_once()
         optimize_v1.assert_not_called()
 
@@ -8709,6 +8796,50 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(delete_response.json()['skipped_run_ids'], [])
         run_two.refresh_from_db()
         self.assertTrue(run_two.is_active)
+
+    def test_scheduler_comment_can_only_be_edited_on_active_completed_run(self):
+        version = self._create_build_version()
+        inactive_run = OptimizerRun.objects.create(
+            schedule_version=version,
+            run_number=1,
+            created_by=self.scheduler_user,
+            status=OptimizerRun.Status.COMPLETED,
+        )
+        active_run = OptimizerRun.objects.create(
+            schedule_version=version,
+            run_number=2,
+            created_by=self.scheduler_user,
+            status=OptimizerRun.Status.COMPLETED,
+            is_active=True,
+        )
+
+        response = self.client.patch(
+            f'/api/optimizer-runs/{active_run.id}/',
+            data={'scheduler_comment': 'Raised the Berkeley night maximum penalty.'},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        active_run.refresh_from_db()
+        self.assertEqual(
+            active_run.scheduler_comment,
+            'Raised the Berkeley night maximum penalty.',
+        )
+        self.assertEqual(active_run.scheduler_comment_updated_by, self.scheduler_user)
+        self.assertIsNotNone(active_run.scheduler_comment_updated_at)
+        self.assertEqual(
+            response.json()['scheduler_comment_updated_by_name'],
+            'Build Scheduler',
+        )
+
+        inactive_response = self.client.patch(
+            f'/api/optimizer-runs/{inactive_run.id}/',
+            data={'scheduler_comment': 'This should not save.'},
+            format='json',
+        )
+        self.assertEqual(inactive_response.status_code, 400)
+        inactive_run.refresh_from_db()
+        self.assertEqual(inactive_run.scheduler_comment, '')
 
     def test_delete_active_optimizer_run_fails(self):
         self.client.post(

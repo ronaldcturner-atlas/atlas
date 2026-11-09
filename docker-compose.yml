@@ -29,7 +29,7 @@ services:
       DB_PORT: ${DB_PORT}
       DEBUG: ${DEBUG}
       SECRET_KEY: ${SECRET_KEY}
-      OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION: 2
+      OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION: 6
       ATLAS_V2_ENABLED: "True"
     ports:
       - "8000:8000"
@@ -74,7 +74,7 @@ services:
       DB_PORT: ${DB_PORT}
       DEBUG: ${DEBUG}
       SECRET_KEY: ${SECRET_KEY}
-      OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION: 2
+      OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION: 6
       OPTIMIZER_ENABLE_PARALLEL_ISOLATION: "True"
       ATLAS_V2_ENABLED: "True"
     volumes:
@@ -98,7 +98,103 @@ services:
       DB_PORT: ${DB_PORT}
       DEBUG: ${DEBUG}
       SECRET_KEY: ${SECRET_KEY}
-      OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION: 2
+      OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION: 6
+      OPTIMIZER_ENABLE_PARALLEL_ISOLATION: "True"
+      ATLAS_V2_ENABLED: "True"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      - backend
+
+  optimizer-worker-3:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: python manage.py run_optimizer_worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_HOST: postgres
+      DB_PORT: ${DB_PORT}
+      DEBUG: ${DEBUG}
+      SECRET_KEY: ${SECRET_KEY}
+      OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION: 6
+      OPTIMIZER_ENABLE_PARALLEL_ISOLATION: "True"
+      ATLAS_V2_ENABLED: "True"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      - backend
+
+  optimizer-worker-4:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: python manage.py run_optimizer_worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_HOST: postgres
+      DB_PORT: ${DB_PORT}
+      DEBUG: ${DEBUG}
+      SECRET_KEY: ${SECRET_KEY}
+      OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION: 6
+      OPTIMIZER_ENABLE_PARALLEL_ISOLATION: "True"
+      ATLAS_V2_ENABLED: "True"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      - backend
+
+  optimizer-worker-5:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: python manage.py run_optimizer_worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_HOST: postgres
+      DB_PORT: ${DB_PORT}
+      DEBUG: ${DEBUG}
+      SECRET_KEY: ${SECRET_KEY}
+      OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION: 6
+      OPTIMIZER_ENABLE_PARALLEL_ISOLATION: "True"
+      ATLAS_V2_ENABLED: "True"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      - backend
+
+  optimizer-worker-6:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: python manage.py run_optimizer_worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_HOST: postgres
+      DB_PORT: ${DB_PORT}
+      DEBUG: ${DEBUG}
+      SECRET_KEY: ${SECRET_KEY}
+      OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION: 6
       OPTIMIZER_ENABLE_PARALLEL_ISOLATION: "True"
       ATLAS_V2_ENABLED: "True"
     volumes:

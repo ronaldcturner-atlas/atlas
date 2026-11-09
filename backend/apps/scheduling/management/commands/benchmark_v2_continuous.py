@@ -96,7 +96,7 @@ def _generation_structural_exclusions(
 class Command(BaseCommand):
     stealth_options = (
         'stop_requested', 'progress_callback', 'runtime_clock',
-        'diagnostic_state', 'optimizer_revision',
+        'diagnostic_state', 'optimizer_revision', 'kernel_runtime_cache',
     )
     help = (
         'Read-only continuous Atlas v2 benchmark. Repeatedly evaluates the '
@@ -175,7 +175,9 @@ class Command(BaseCommand):
         best_proportionality_offset = 0.0
         checkpoint_interval = max(int(options['checkpoint_interval']), 1)
         score_checkpoints = []
-        kernel_runtime_cache = {}
+        kernel_runtime_cache = options.get('kernel_runtime_cache')
+        if kernel_runtime_cache is None:
+            kernel_runtime_cache = {}
         max_runtime_seconds = options['max_runtime_seconds']
         if max_runtime_seconds is not None:
             max_runtime_seconds = max(float(max_runtime_seconds), 0.0)
