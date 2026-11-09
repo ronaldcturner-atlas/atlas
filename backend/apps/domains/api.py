@@ -516,11 +516,6 @@ def domain_membership_detail(request, membership_id):
 	):
 		return Response({'detail': 'Org Admin access is required.'}, status=status.HTTP_403_FORBIDDEN)
 	if request.method == 'DELETE':
-		if _has_domain_contract_assignment(membership):
-			return Response(
-				{'detail': 'Remove this user from their Contract in this domain before removing domain access.'},
-				status=status.HTTP_409_CONFLICT,
-			)
 		old_role_template = membership.role_template
 		old_details = {'role_template_id': membership.role_template_id, 'clinically_active': membership.clinically_active}
 		membership.delete()
@@ -548,11 +543,6 @@ def domain_membership_detail(request, membership_id):
 		return Response(
 			{'user': ['Domain access cannot be transferred to another user.']},
 			status=status.HTTP_400_BAD_REQUEST,
-		)
-	if request.data.get('role') == DomainMembership.Role.VIEW_ONLY and _has_domain_contract_assignment(membership):
-		return Response(
-			{'detail': 'Remove this user from their Contract in this domain before changing them to View Only.'},
-			status=status.HTTP_409_CONFLICT,
 		)
 	if any(field in request.data for field in ('role', 'role_template')):
 		if not is_organization_admin and not has_permission(request.user, 'assign_domain_roles', domain=membership.domain):

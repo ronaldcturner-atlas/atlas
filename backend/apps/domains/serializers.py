@@ -156,11 +156,21 @@ class DomainMembershipSerializer(serializers.ModelSerializer):
             })
         if role_template:
             attrs['role'] = role_template.system_key or role_template.name.lower().replace(' ', '_')
+        next_role = attrs.get(
+            'role', getattr(self.instance, 'role', None),
+        )
+        is_view_only = bool(
+            (role_template and role_template.system_key == 'view_only')
+            or next_role == DomainMembership.Role.VIEW_ONLY
+        )
+        if is_view_only:
+            attrs['clinically_active'] = False
+            attrs['clinical_activation_requested'] = False
         clinically_active = attrs.get(
             'clinically_active',
             getattr(self.instance, 'clinically_active', True),
         )
-        if role_template and role_template.system_key == 'view_only' and clinically_active:
+        if is_view_only and clinically_active:
             raise serializers.ValidationError({
                 'clinically_active': 'View Only access cannot be clinically active.',
             })

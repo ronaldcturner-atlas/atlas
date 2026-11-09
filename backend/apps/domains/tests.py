@@ -297,12 +297,74 @@ class DomainsTests(TestCase):
             domain=physician_domain,
             physician=physician,
         )
-        blocked_view_only = self.client.patch(
+        changed_to_view_only = self.client.patch(
             f"/api/domain-memberships/{physician_membership.json()['id']}/",
             {'role': 'view_only'},
             format='json',
         )
-        self.assertEqual(blocked_view_only.status_code, 409)
+        self.assertEqual(changed_to_view_only.status_code, 200)
+        self.assertFalse(ContractUserAssignment.objects.filter(
+            physician=physician,
+            domain=physician_domain,
+        ).exists())
+
+    def test_clinical_deactivation_removes_only_same_domain_contract(self):
+        organization = Organization.objects.create(
+            name='Domain-specific Contract Cleanup',
+        )
+        region = Region.objects.create(
+            organization=organization,
+            name='Cleanup Region',
+        )
+        physician_domain = Domain.objects.create(
+            region=region, name='Physician',
+        )
+        app_domain = Domain.objects.create(region=region, name='APP')
+        clinician = User.objects.create_user('multi-domain-clinician')
+        physician = Physician.objects.create(user=clinician)
+        OrganizationMembership.objects.create(
+            organization=organization, user=clinician,
+        )
+        physician_membership = DomainMembership.objects.create(
+            domain=physician_domain,
+            user=clinician,
+            role=DomainMembership.Role.STAFF_PHYSICIAN,
+            clinically_active=True,
+        )
+        DomainMembership.objects.create(
+            domain=app_domain,
+            user=clinician,
+            role=DomainMembership.Role.APP,
+            clinically_active=True,
+        )
+        physician_contract = Contract.objects.create(
+            domain=physician_domain, name='Physician Contract',
+        )
+        app_contract = Contract.objects.create(
+            domain=app_domain, name='APP Contract',
+        )
+        ContractUserAssignment.objects.create(
+            contract=physician_contract,
+            domain=physician_domain,
+            physician=physician,
+        )
+        ContractUserAssignment.objects.create(
+            contract=app_contract,
+            domain=app_domain,
+            physician=physician,
+        )
+
+        physician_membership.clinically_active = False
+        physician_membership.save(update_fields=[
+            'clinically_active', 'updated_at',
+        ])
+
+        self.assertFalse(ContractUserAssignment.objects.filter(
+            domain=physician_domain, physician=physician,
+        ).exists())
+        self.assertTrue(ContractUserAssignment.objects.filter(
+            domain=app_domain, physician=physician,
+        ).exists())
 
     def test_non_org_admin_cannot_change_domains(self):
         organization = Organization.objects.create(name='Member Organization')
