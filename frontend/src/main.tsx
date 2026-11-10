@@ -6,6 +6,19 @@ import './index.css'
 
 installApiRequestSecurity()
 
+if ('serviceWorker' in navigator && import.meta.env.DEV) {
+  // A production PWA previously opened on localhost can otherwise keep serving
+  // cached assets over the Vite development server.
+  void navigator.serviceWorker.getRegistrations().then((registrations) =>
+    Promise.all(registrations.map((registration) => registration.unregister())),
+  )
+  if ('caches' in window) {
+    void caches.keys().then((cacheNames) =>
+      Promise.all(cacheNames.map((cacheName) => caches.delete(cacheName))),
+    )
+  }
+}
+
 const root = createRoot(document.getElementById('root')!)
 root.render(
   <React.StrictMode>

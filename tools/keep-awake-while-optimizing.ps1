@@ -38,7 +38,15 @@ $databaseName = Get-AtlasEnvironmentValue -Name 'DB_NAME'
 $databaseUser = Get-AtlasEnvironmentValue -Name 'DB_USER'
 
 function Get-OptimizerRunningState {
-    $sql = "SELECT EXISTS (SELECT 1 FROM scheduling_optimizerrun WHERE status = 'RUNNING');"
+    $sql = @"
+SELECT EXISTS (
+    SELECT 1
+    FROM scheduling_optimizercontrol AS control
+    INNER JOIN scheduling_optimizerrun AS run
+        ON run.id = control.optimizer_run_id
+    WHERE run.status = 'RUNNING'
+);
+"@
     $processInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $processInfo.FileName = 'docker.exe'
     $processInfo.Arguments = 'compose -f "{0}" exec -T postgres psql -U "{1}" -d "{2}" -tAc "{3}"' -f `
@@ -143,10 +151,15 @@ try {
         else {
             $consecutiveQueryFailures += 1
             # Preserve an existing request through brief Docker/database restarts.
-            # Exit after five minutes of lost local state so no stale helper remains.
+            # After five minutes without local state, release any existing request
+            # but keep the watcher alive so it can detect Atlas when Docker starts
+            # later. The named mutex still guarantees only one watcher process.
             $maximumFailures = [Math]::Max(1, [Math]::Ceiling(300 / $PollSeconds))
             if ($consecutiveQueryFailures -ge $maximumFailures) {
-                break
+                if ($awakeRequestHeld) {
+                    Set-SystemAwakeRequest -Enabled $false
+                    $awakeRequestHeld = $false
+                }
             }
         }
 

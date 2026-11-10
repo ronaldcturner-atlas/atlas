@@ -7,6 +7,12 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
+    watch: {
+      // Docker Desktop on Windows can miss filesystem events from bind mounts.
+      // Polling keeps the local UI synchronized with source edits reliably.
+      usePolling: true,
+      interval: 300,
+    },
     proxy: {
       '/api': {
         target: backendProxyTarget,
