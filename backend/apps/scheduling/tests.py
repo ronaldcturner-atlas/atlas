@@ -2061,6 +2061,46 @@ class ScheduleRequestApiTests(TestCase):
         self.assertEqual(disallowed_response.status_code, 400)
         self.assertIn('request_type', disallowed_response.json())
 
+    def test_scheduler_bulk_templates_include_domain_facilities_outside_selected_user_contract(self):
+        other_facility = Facility.objects.create(
+            name='Sawmill', short_name='SM',
+        )
+        sawmill_template = ShiftTemplate.objects.create(
+            domain=self.block.domain,
+            facility=other_facility,
+            start_time=time(6, 0),
+            end_time=time(18, 0),
+            active_days_of_week=['Wednesday'],
+            weekend_days=[],
+            night_shift=False,
+            default_staffing_count=1,
+            active=True,
+        )
+        self._assign_contract(
+            {
+                'allow_shift_off': True,
+                'low_request_unlimited': True,
+            },
+            facilities=[self.facility],
+        )
+        self.client.force_authenticate(user=self.scheduler_user)
+
+        response = self.client.get(
+            f'/api/schedule-blocks/{self.block.id}/requests/context/'
+            f'?physician_id={self.physician.id}'
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertNotIn(
+            sawmill_template.id,
+            {item['id'] for item in payload['shift_templates']},
+        )
+        self.assertIn(
+            sawmill_template.id,
+            {item['id'] for item in payload['bulk_shift_templates']},
+        )
+
     def test_scheduler_has_all_request_types_even_when_contract_restricts_user(self):
         self._assign_contract(
             {
@@ -2512,6 +2552,87 @@ class ScheduleRequestApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()['saved_count'], 4)
         self.assertEqual(ScheduleRequest.objects.filter(schedule_block=self.block).count(), 4)
+
+    def test_scheduler_bulk_shift_off_skips_ineligible_user_and_saves_eligible_user(self):
+        sawmill = Facility.objects.create(name='Sawmill Hospital', short_name='Sawmill')
+        sawmill_shift = ShiftTemplate.objects.create(
+            facility=sawmill,
+            domain=self.block.domain,
+            start_time=time(6, 0),
+            end_time=time(18, 0),
+            active_days_of_week=['Wednesday'],
+            weekend_days=[],
+            night_shift=False,
+            default_staffing_count=1,
+            active=True,
+        )
+        self._assign_contract(
+            {'allow_shift_off': True, 'low_request_unlimited': True},
+            facilities=[self.facility],
+        )
+        second_user = get_user_model().objects.create_user(
+            username='sawmill.physician@example.com',
+            email='sawmill.physician@example.com',
+            password='password123',
+        )
+        second_physician = Physician.objects.create(
+            user=second_user,
+            display_name='Sawmill Physician',
+        )
+        DomainMembership.objects.create(
+            domain=self.block.domain,
+            user=second_user,
+            role=DomainMembership.Role.STAFF_PHYSICIAN,
+            role_template=self.clinical_role,
+            clinically_active=True,
+        )
+        second_contract = Contract.objects.create(
+            domain=self.block.domain,
+            name='Sawmill Contract',
+            active=True,
+            request_settings={'allow_shift_off': True, 'low_request_unlimited': True},
+        )
+        second_contract.facilities.set([sawmill])
+        ContractUserAssignment.objects.create(
+            contract=second_contract,
+            domain=self.block.domain,
+            physician=second_physician,
+        )
+        self.client.force_authenticate(user=self.scheduler_user)
+        url = f'/api/schedule-blocks/{self.block.id}/requests/bulk/'
+        payload = {
+            'physician_ids': [self.physician.id, second_physician.id],
+            'dates': ['2026-07-01'],
+            'request_scope': 'ADMIN',
+            'request_type': 'SHIFT_OFF',
+            'weight': 'HIGH',
+            'shift_template_ids': [sawmill_shift.id],
+        }
+
+        preview_response = self.client.post(
+            url,
+            data={**payload, 'preview_only': True},
+            format='json',
+        )
+
+        self.assertEqual(preview_response.status_code, 200)
+        preview = preview_response.json()
+        self.assertTrue(preview['can_save'])
+        self.assertEqual(preview['recipient_count'], 1)
+        self.assertEqual(preview['request_count'], 1)
+        self.assertEqual(preview['skipped_requests'][0]['physician_id'], self.physician.id)
+
+        save_response = self.client.post(url, data=payload, format='json')
+
+        self.assertEqual(save_response.status_code, 200)
+        self.assertEqual(save_response.json()['saved_count'], 1)
+        self.assertEqual(len(save_response.json()['skipped_requests']), 1)
+        saved_request = ScheduleRequest.objects.get(schedule_block=self.block)
+        self.assertEqual(saved_request.physician_id, second_physician.id)
+        self.assertEqual(
+            list(saved_request.shift_templates.values_list('id', flat=True)),
+            [sawmill_shift.id],
+        )
 
     def test_regular_user_can_save_multiple_own_request_dates_atomically(self):
         self._assign_contract(

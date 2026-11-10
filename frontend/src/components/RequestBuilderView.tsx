@@ -64,6 +64,12 @@ type BulkPreview = {
     request_type: StoredRequestType
     weight: Weight
   }>
+  skipped_requests: Array<{
+    physician_id: number
+    physician_name: string
+    date: string
+    message: string
+  }>
   validation_conflicts: Array<{
     physician_id: number
     physician_name: string
@@ -111,6 +117,7 @@ type RequestContextResponse = {
   requests: RequestItem[]
   visible_requests: RequestItem[]
   shift_templates: ShiftTemplateOption[]
+  bulk_shift_templates: ShiftTemplateOption[]
   request_policy: RequestPolicy | null
   request_counters: Record<RequestCounterKey, RequestCounter>
   request_totals?: Record<RequestScope, Record<RequestTotalKey, number>>
@@ -678,7 +685,7 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
   }, [individualShiftTemplateOptions, requestType])
 
   const bulkShiftTemplateOptions = useMemo(() => {
-    const templates = contextData?.shift_templates ?? []
+    const templates = contextData?.bulk_shift_templates ?? contextData?.shift_templates ?? []
     if (bulkRequestType !== 'SHIFT_ON') {
       return templates
     }
@@ -690,7 +697,7 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
     return templates.filter((template) => (
       targetDayNames.every((dayName) => template.active_days_of_week.includes(dayName))
     ))
-  }, [bulkRequestType, bulkSelectedDates, contextData?.shift_templates, selectedDate])
+  }, [bulkRequestType, bulkSelectedDates, contextData?.bulk_shift_templates, contextData?.shift_templates, selectedDate])
 
   useEffect(() => {
     if (bulkRequestType !== 'SHIFT_ON') {
@@ -1137,7 +1144,9 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
       if (!bulkShiftTemplateIds.length) {
         return 'Select one or more shifts for a Shift Off request.'
       }
-      const selectedTemplates = (contextData?.shift_templates ?? []).filter((template) => (
+      const selectedTemplates = (
+        contextData?.bulk_shift_templates ?? contextData?.shift_templates ?? []
+      ).filter((template) => (
         bulkShiftTemplateIds.includes(template.id)
       ))
       const dateWithoutApplicableShift = bulkSelectedDates.find((dateValue) => {
@@ -1933,6 +1942,14 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
                     <strong>Same-mode requests will be replaced only after confirmation</strong>
                     {bulkPreview.duplicate_requests.map((item) => (
                       <span key={item.request_id}>{item.physician_name} · {item.date} · {requestTypeLabel(item.request_type)} · {requestWeightLabel(item.weight)}</span>
+                    ))}
+                  </div>
+                )}
+                {!!bulkPreview.skipped_requests.length && (
+                  <div className="request-preview-warning">
+                    <strong>Skipped because the shift is not eligible or available</strong>
+                    {bulkPreview.skipped_requests.map((item, index) => (
+                      <span key={`${item.physician_id}-${item.date}-${index}`}>{item.physician_name} · {item.date} — {item.message}</span>
                     ))}
                   </div>
                 )}

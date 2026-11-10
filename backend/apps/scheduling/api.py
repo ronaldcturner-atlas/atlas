@@ -4408,11 +4408,18 @@ def schedule_block_requests_context(request, block_id):
         else request_items
     )
 
-    templates = _ordered_shift_templates(ShiftTemplate.objects.filter(active=True, domain=block.domain))
+    domain_templates = _ordered_shift_templates(
+        ShiftTemplate.objects.filter(active=True, domain=block.domain)
+    )
+    templates = domain_templates
     if policy and policy['eligible_facility_ids'] is not None:
         templates = templates.filter(facility_id__in=policy['eligible_facility_ids'])
 
     serialized_templates = ShiftTemplateSerializer(templates, many=True).data
+    serialized_bulk_templates = ShiftTemplateSerializer(
+        domain_templates if can_manage else templates,
+        many=True,
+    ).data
     counters = (
         _build_request_counters(block, selected_physician, policy)
         if selected_physician and policy
@@ -4434,6 +4441,7 @@ def schedule_block_requests_context(request, block_id):
             'requests': ScheduleRequestSerializer(request_items, many=True).data,
             'visible_requests': ScheduleRequestSerializer(visible_requests, many=True).data,
             'shift_templates': serialized_templates,
+            'bulk_shift_templates': serialized_bulk_templates,
             'request_policy': policy,
             'request_counters': counters,
             'request_totals': _build_schedule_block_request_totals(block, visible_requests),
@@ -4977,6 +4985,7 @@ def schedule_block_bulk_requests(request, block_id):
     ]
 
     plans = {}
+    skipped_requests = []
     validation_conflicts = []
     for physician in physicians:
         policy = _get_request_policy(physician, can_manage=can_manage, domain=block.domain)
@@ -4990,9 +4999,6 @@ def schedule_block_bulk_requests(request, block_id):
             block.domain_id,
         )
         eligible_template_ids = {template.id for template in eligible_templates}
-        selected_templates = [
-            template for template in eligible_templates if template.id in shift_template_ids
-        ]
         existing_target_ids = list(
             ScheduleRequest.objects.filter(
                 schedule_block=block,
@@ -5016,15 +5022,19 @@ def schedule_block_bulk_requests(request, block_id):
                 if template.occurs_on(parsed_date)
             ]
             available_template_ids = {template.id for template in available_templates}
+            applicable_selected_templates = [
+                template for template in available_templates if template.id in shift_template_ids
+            ]
+            applicable_template_ids = [template.id for template in applicable_selected_templates]
             payload_error = _validate_request_payload(
                 request_type,
                 weight,
-                shift_template_ids,
+                applicable_template_ids,
                 available_template_ids,
                 eligible_template_ids,
             )
             if payload_error:
-                validation_conflicts.append({
+                skipped_requests.append({
                     'physician_id': physician.id,
                     'physician_name': _serialize_physician_choice(physician)['name'],
                     'date': parsed_date.isoformat(),
@@ -5032,10 +5042,7 @@ def schedule_block_bulk_requests(request, block_id):
                 })
                 continue
 
-            applicable_selected_templates = [
-                template for template in available_templates if template.id in shift_template_ids
-            ]
-            plans[(physician.id, parsed_date)] = selected_templates
+            plans[(physician.id, parsed_date)] = applicable_selected_templates
 
             if request_scope != ScheduleRequest.RequestScope.USER:
                 continue
@@ -5061,24 +5068,35 @@ def schedule_block_bulk_requests(request, block_id):
                         })
                 counter['used'] += increment
 
+    valid_plan_keys = set(plans)
+    duplicate_requests = [
+        item
+        for item in duplicate_requests
+        if (item['physician_id'], date_type.fromisoformat(item['date'])) in valid_plan_keys
+    ]
+    planned_physician_ids = {physician_id for physician_id, _ in valid_plan_keys}
+    planned_physicians = [
+        physician for physician in physicians if physician.id in planned_physician_ids
+    ]
     preview_payload = {
-        'can_save': not validation_conflicts,
+        'can_save': bool(plans) and not validation_conflicts,
         'selected_groups': [
             {'id': group.id, 'name': group.name, 'revision': group.revision}
             for group in selected_groups
         ],
         'group_revisions': {str(group.id): group.revision for group in selected_groups},
         'individual_recipient_count': len(individual_physician_ids),
-        'recipient_count': len(physicians),
-        'recipients': [_serialize_physician_choice(physician) for physician in physicians],
+        'recipient_count': len(planned_physicians),
+        'recipients': [_serialize_physician_choice(physician) for physician in planned_physicians],
         'excluded_users': excluded_users,
         'dates': [parsed_date.isoformat() for parsed_date in parsed_dates],
         'date_count': len(parsed_dates),
-        'request_count': len(physicians) * len(parsed_dates),
+        'request_count': len(plans),
         'request_scope': request_scope,
         'request_type': request_type,
         'weight': weight,
         'duplicate_requests': duplicate_requests,
+        'skipped_requests': skipped_requests,
         'validation_conflicts': validation_conflicts,
     }
     if preview_only:
@@ -5100,6 +5118,14 @@ def schedule_block_bulk_requests(request, block_id):
             conflict_response['request_limit'] = request_limit_conflict
         return Response(
             conflict_response,
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if not plans:
+        return Response(
+            {
+                'detail': 'None of the selected users are eligible for the selected shifts and dates.',
+                **preview_payload,
+            },
             status=status.HTTP_400_BAD_REQUEST,
         )
     if duplicate_requests and can_manage and not acknowledge_duplicates:
@@ -5127,43 +5153,44 @@ def schedule_block_bulk_requests(request, block_id):
             expires_after=max(parsed_dates),
         )
     operation_items = []
-    for physician in physicians:
-        for parsed_date in parsed_dates:
-            schedule_request, _ = ScheduleRequest.objects.get_or_create(
-                schedule_block=block,
+    physician_by_id = {physician.id: physician for physician in physicians}
+    for (physician_id, parsed_date), selected_templates in plans.items():
+        physician = physician_by_id[physician_id]
+        schedule_request, _ = ScheduleRequest.objects.get_or_create(
+            schedule_block=block,
+            physician=physician,
+            date=parsed_date,
+            request_scope=request_scope,
+            defaults={
+                'request_type': request_type,
+                'weight': weight,
+                'created_by': request.user,
+            },
+        )
+        schedule_request.request_type = request_type
+        schedule_request.weight = weight
+        schedule_request.created_by = request.user
+        schedule_request.save()
+        if selected_templates:
+            schedule_request.shift_templates.set(selected_templates)
+        else:
+            schedule_request.shift_templates.clear()
+        if operation is not None:
+            operation_items.append(ScheduleRequestBulkOperationItem(
+                operation=operation,
+                schedule_request=schedule_request,
                 physician=physician,
+                physician_name=_serialize_physician_choice(physician)['name'],
                 date=parsed_date,
-                request_scope=request_scope,
-                defaults={
-                    'request_type': request_type,
-                    'weight': weight,
-                    'created_by': request.user,
-                },
-            )
-            schedule_request.request_type = request_type
-            schedule_request.weight = weight
-            schedule_request.created_by = request.user
-            schedule_request.save()
-            selected_templates = plans[(physician.id, parsed_date)]
-            if selected_templates:
-                schedule_request.shift_templates.set(selected_templates)
-            else:
-                schedule_request.shift_templates.clear()
-            if operation is not None:
-                operation_items.append(ScheduleRequestBulkOperationItem(
-                    operation=operation,
-                    schedule_request=schedule_request,
-                    physician=physician,
-                    physician_name=_serialize_physician_choice(physician)['name'],
-                    date=parsed_date,
-                ))
-            saved_count += 1
+            ))
+        saved_count += 1
     if operation_items:
         ScheduleRequestBulkOperationItem.objects.bulk_create(operation_items)
     _mark_request_block_scores_stale(block)
 
     return Response({
         'saved_count': saved_count,
+        'skipped_requests': skipped_requests,
         'request_scope': request_scope,
         'audit_operation_id': operation.id if operation else None,
     })
