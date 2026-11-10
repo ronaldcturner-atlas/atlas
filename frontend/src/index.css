@@ -2015,6 +2015,15 @@ select option {
 .block-workload-recommendation{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border:1px solid #7c3aed;border-left:4px solid #7c3aed;background:#f5f3ff;color:#3b0764;border-radius:8px;padding:9px 11px}
 .block-workload-recommendation>div{display:grid;gap:2px;flex:1;min-width:260px}
 .block-workload-recommendation span,.block-workload-recommendation small{font-size:12px;color:#5b21b6}
+.workload-recommendation-rejected{display:flex;align-items:center;gap:10px}
+.workload-recommendation-modal{width:min(620px,calc(100vw - 24px));max-height:calc(100vh - 32px);box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden}
+.workload-recommendation-modal .shift-modal-header,.workload-recommendation-modal .shift-modal-actions{flex:0 0 auto}
+.workload-recommendation-modal .shift-modal-body{min-height:0;margin-bottom:12px;overflow:hidden}
+.workload-recommendation-modal .scheduler-table-wrap{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.workload-recommendation-modal .shift-modal-actions{gap:8px;padding-top:2px}
+.workload-proposal-table{min-width:0}
+.workload-proposal-table th:nth-child(2),.workload-proposal-table td:nth-child(2),.workload-proposal-table th:nth-child(3),.workload-proposal-table td:nth-child(3){width:120px;text-align:center}
+.workload-proposal-table input{width:72px;text-align:center}
 .workload-review-link{display:inline-flex;text-decoration:none}
 .block-plan-toolbar{display:flex;align-items:end;gap:7px;flex-wrap:wrap;border:1px solid #dbe2ea;background:#f8fafc;border-radius:8px;padding:8px}
 .block-plan-toolbar label{display:grid;gap:3px;font-size:11px;color:#475569}

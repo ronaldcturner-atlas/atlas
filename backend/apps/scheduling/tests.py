@@ -3228,6 +3228,36 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             required_staffing=1,
         )
 
+    def test_block_hours_identifies_manual_assignment_only_contracts(self):
+        optimizer_physician = self._create_assignment_physician(
+            'optimizer-managed@example.com', 'Optimizer Managed', [self.facility],
+        )
+        manual_physician = self._create_assignment_physician(
+            'manual-only@example.com', 'Manual Only', [self.facility],
+        )
+        manual_assignment = ContractUserAssignment.objects.select_related(
+            'contract',
+        ).get(domain=self.domain, physician=manual_physician)
+        manual_assignment.contract.manual_assignment_only = True
+        manual_assignment.contract.save(
+            update_fields=['manual_assignment_only', 'updated_at'],
+        )
+
+        response = self.client.get(
+            f'/api/schedule-blocks/{self.block.id}/users/',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        rows = {
+            row['physician_id']: row for row in response.json()['users']
+        }
+        self.assertFalse(
+            rows[optimizer_physician.id]['manual_assignment_only'],
+        )
+        self.assertTrue(
+            rows[manual_physician.id]['manual_assignment_only'],
+        )
+
     def test_block_user_planning_values_and_partial_availability_are_enforced(self):
         physician = self._create_assignment_physician(
             'partial-block@example.com', 'Partial Block', [self.facility],

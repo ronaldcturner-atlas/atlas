@@ -8711,6 +8711,7 @@ def schedule_block_users(request, block_id):
             'contract_id': assignment.contract_id,
             'contract_name': assignment.contract.name,
             'contract_updated_at': assignment.contract.updated_at,
+            'manual_assignment_only': assignment.contract.manual_assignment_only,
             'previous_hours': _planning_decimal_text(totals.get('hours')),
             'previous_shifts': totals.get('shifts', ''),
             'partial_block': bool(plan.get('temporary_contract_source') or plan.get('unavailable_dates')),
