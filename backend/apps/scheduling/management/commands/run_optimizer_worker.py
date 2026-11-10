@@ -455,6 +455,15 @@ class Command(BaseCommand):
             if job_timeout_seconds is not None
             else float(control.optimizer_run.max_runtime_seconds) + 60
         )
+        recorded_runtime_seconds = max(
+            (timezone.now() - control.started_at).total_seconds(),
+            0.0,
+        ) if control.started_at is not None else 0.0
+        optimizer_runtime_deadline = monotonic() + max(
+            float(control.optimizer_run.max_runtime_seconds)
+            - recorded_runtime_seconds,
+            0.0,
+        )
         last_poll = [0.0]
         stopped = [False]
         progress_executor = ThreadPoolExecutor(
@@ -515,6 +524,9 @@ class Command(BaseCommand):
 
         def stop_requested():
             now = monotonic()
+            if now >= optimizer_runtime_deadline:
+                stopped[0] = True
+                return True
             if now - last_poll[0] >= 0.5:
                 current_pruning_future = pruning_future[0]
                 if (

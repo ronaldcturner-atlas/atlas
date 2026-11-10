@@ -1389,9 +1389,12 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
       .map((run) => run.telemetry_group_id as string),
   )
   const optimizerRuns = allOptimizerRuns.filter((run) => (
-    !run.telemetry_group_id
-    || !finalizedLaneGroupIds.has(run.telemetry_group_id)
-    || run.lane_group_winner
+    !run.is_internal_lane
+    && (
+      !run.telemetry_group_id
+      || !finalizedLaneGroupIds.has(run.telemetry_group_id)
+      || run.lane_group_winner
+    )
   ))
   const isOptimizing = runningOptimizerRuns.length > 0
   const optimizerCapacity = context?.optimizer_capacity ?? {

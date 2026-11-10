@@ -5951,6 +5951,44 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             OptimizerRun.OptimizationFocus.DISTRIBUTION,
         )
 
+    def test_background_worker_cooperative_stop_respects_recorded_runtime(self):
+        from apps.scheduling.management.commands.run_optimizer_worker import Command
+
+        self.client.post(
+            f'/api/schedule-blocks/{self.block.id}/build/generate/',
+            data={'domain_id': self.domain.id}, format='json',
+        )
+        version = ScheduleVersion.objects.get(schedule_block=self.block)
+        response = self.client.post(
+            f'/api/schedule-versions/{version.id}/run-optimizer/',
+            data={'background': True, 'seed': 4325}, format='json',
+        )
+        run = OptimizerRun.objects.get(id=response.json()['id'])
+        run.run_kind = 'OPTIMIZER'
+        run.max_runtime_seconds = 1
+        run.save(update_fields=['run_kind', 'max_runtime_seconds'])
+        control = OptimizerControl.objects.get(optimizer_run=run)
+        control.started_at = timezone.now() - timedelta(seconds=2)
+        control.save(update_fields=['started_at'])
+        deadline_observed = []
+
+        def complete_after_deadline(_version, **kwargs):
+            deadline_observed.append(kwargs['stop_requested']())
+            queued_run = kwargs['optimizer_run']
+            queued_run.status = OptimizerRun.Status.COMPLETED
+            queued_run.final_score = 0
+            queued_run.save(update_fields=['status', 'final_score'])
+
+        with patch(
+            'apps.scheduling.management.commands.run_optimizer_worker.'
+            'optimize_schedule_version',
+            side_effect=complete_after_deadline,
+        ):
+            Command()._run_control(control.pk)
+
+        self.assertEqual(deadline_observed, [True])
+        self.assertFalse(OptimizerControl.objects.filter(pk=control.pk).exists())
+
     @override_settings(
         ATLAS_V2_ENABLED=True,
         ATLAS_LEGACY_V1_LAUNCH_ENABLED=False,
