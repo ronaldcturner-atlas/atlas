@@ -13182,3 +13182,66 @@ class ContractApiTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertIn('assigned_user_ids', response.json())
+
+    def test_request_penalties_apply_only_to_selected_contract_priorities(self):
+        first_payload = self._build_payload()
+        first_payload['request_settings'] = {
+            'weight_fixed': '9000', 'weight_high': '7000',
+            'weight_medium': '3000', 'weight_low': '1000',
+        }
+        first = self.client.post('/api/contracts/', data=first_payload, format='json').json()
+        second_payload = self._build_payload()
+        second_payload['name'] = 'Part Time'
+        second_payload['assigned_user_ids'] = []
+        second_payload['request_settings'] = {
+            'weight_fixed': '8000', 'weight_high': '6000',
+            'weight_medium': '2000', 'weight_low': '500',
+        }
+        second = self.client.post('/api/contracts/', data=second_payload, format='json').json()
+
+        response = self.client.put('/api/contract-request-penalties/', data={
+            'domain': self.domain.id,
+            'penalties': {
+                'weight_fixed': '50000', 'weight_high': '25000',
+                'weight_medium': '10000', 'weight_low': '2500',
+            },
+            'contracts': [
+                {'id': first['id'], 'shared_fields': ['weight_fixed', 'weight_high', 'weight_medium', 'weight_low']},
+                {'id': second['id'], 'shared_fields': ['weight_fixed', 'weight_high']},
+            ],
+        }, format='json')
+
+        self.assertEqual(response.status_code, 200)
+        first_contract = Contract.objects.get(id=first['id'])
+        second_contract = Contract.objects.get(id=second['id'])
+        self.assertEqual(first_contract.request_settings['weight_medium'], '10000')
+        self.assertEqual(second_contract.request_settings['weight_high'], '25000')
+        self.assertEqual(second_contract.request_settings['weight_medium'], '2000')
+        self.assertEqual(
+            second_contract.request_penalty_shared_fields,
+            ['weight_fixed', 'weight_high'],
+        )
+
+    def test_editing_contract_cannot_diverge_from_linked_request_penalty(self):
+        payload = self._build_payload()
+        payload['request_settings'] = {'weight_high': '7000'}
+        created = self.client.post('/api/contracts/', data=payload, format='json').json()
+        self.client.put('/api/contract-request-penalties/', data={
+            'domain': self.domain.id,
+            'penalties': {
+                'weight_fixed': '', 'weight_high': '25000',
+                'weight_medium': '', 'weight_low': '',
+            },
+            'contracts': [
+                {'id': created['id'], 'shared_fields': ['weight_high']},
+            ],
+        }, format='json')
+        edit_payload = self._build_payload()
+        edit_payload['request_settings'] = {'weight_high': '1'}
+
+        response = self.client.put(
+            f"/api/contracts/{created['id']}/", data=edit_payload, format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['request_settings']['weight_high'], '25000')

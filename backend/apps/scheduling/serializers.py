@@ -21,7 +21,8 @@ from .models import (
     ShiftTemplate,
 )
 from .models import (
-    Contract, ContractUserAssignment, SharedRule, SharedRuleContract,
+    Contract, ContractUserAssignment, DomainRequestPenaltyPolicy,
+    SharedRule, SharedRuleContract,
 )
 from .contract_overrides import override_differences
 from .shared_rules import sync_shared_rule_contract_settings
@@ -876,6 +877,7 @@ class ContractSerializer(serializers.ModelSerializer):
     shared_rule_settings = serializers.ListField(
         child=serializers.DictField(), write_only=True, required=False,
     )
+    shared_request_penalties = serializers.SerializerMethodField()
 
     class Meta:
         model = Contract
@@ -897,6 +899,8 @@ class ContractSerializer(serializers.ModelSerializer):
             'night_settings',
             'weekend_settings',
             'request_settings',
+            'request_penalty_shared_fields',
+            'shared_request_penalties',
             'assigned_user_ids',
             'assigned_users',
             'assigned_users_count',
@@ -917,9 +921,21 @@ class ContractSerializer(serializers.ModelSerializer):
             'assigned_users_count',
             'shared_rules',
             'setup_required',
+            'shared_request_penalties',
             'created_at',
             'updated_at',
         ]
+
+    def get_shared_request_penalties(self, obj):
+        policy = DomainRequestPenaltyPolicy.objects.filter(
+            domain_id=obj.domain_id,
+        ).first()
+        if policy is None:
+            return {}
+        return {
+            field: '' if getattr(policy, field) is None else str(getattr(policy, field))
+            for field in ('weight_fixed', 'weight_high', 'weight_medium', 'weight_low')
+        }
 
     def get_assigned_users(self, obj):
         assignments = obj.user_assignments.select_related('physician__user').all()
@@ -1134,6 +1150,17 @@ class ContractSerializer(serializers.ModelSerializer):
                 self._normalize_whole_number_fields(
                     settings, fields, settings_name,
                 )
+        if self.instance is not None and 'request_settings' in attrs:
+            policy = DomainRequestPenaltyPolicy.objects.filter(
+                domain_id=self.instance.domain_id,
+            ).first()
+            if policy is not None:
+                settings = dict(attrs['request_settings'] or {})
+                for field in self.instance.request_penalty_shared_fields:
+                    if field in ('weight_fixed', 'weight_high', 'weight_medium', 'weight_low'):
+                        value = getattr(policy, field)
+                        settings[field] = '' if value is None else str(value)
+                attrs['request_settings'] = settings
         return attrs
 
     def validate(self, attrs):

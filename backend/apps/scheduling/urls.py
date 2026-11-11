@@ -9,6 +9,7 @@ urlpatterns = [
     path("support/schedule-import/<int:import_id>/configure/", api.support_schedule_import_configure, name="support_schedule_import_configure"),
     path("support/schedule-import/<int:import_id>/apply/", api.support_schedule_import_apply, name="support_schedule_import_apply"),
     path("contracts/", api.contracts_list_create, name="contracts_list_create"),
+    path("contract-request-penalties/", api.contract_request_penalties, name="contract_request_penalties"),
     path("contracts/<int:contract_id>/", api.contract_detail, name="contract_detail"),
     path("contracts/<int:contract_id>/duplicate/", api.contract_duplicate, name="contract_duplicate"),
     path("contracts/<int:contract_id>/deactivate/", api.contract_deactivate, name="contract_deactivate"),

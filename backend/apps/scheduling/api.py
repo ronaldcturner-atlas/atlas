@@ -41,6 +41,7 @@ from .models import (
     _format_template_time,
     Contract,
     ContractUserAssignment,
+    DomainRequestPenaltyPolicy,
     DomainShiftConfiguration,
     OptimizerLaneSearch,
     OptimizerRun,
@@ -10193,6 +10194,113 @@ def contracts_list_create(request):
     contract = serializer.save()
     _mark_contract_domain_scores_stale(contract)
     return Response(ContractSerializer(contract).data, status=status.HTTP_201_CREATED)
+
+
+REQUEST_PENALTY_FIELDS = (
+    'weight_fixed', 'weight_high', 'weight_medium', 'weight_low',
+)
+
+
+def _request_penalty_value(value):
+    if value in (None, ''):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise ValidationError('Penalty values must be whole numbers.')
+    if parsed < 0:
+        raise ValidationError('Penalty values cannot be negative.')
+    return parsed
+
+
+def _request_penalty_payload(domain):
+    policy = DomainRequestPenaltyPolicy.objects.filter(domain=domain).first()
+    penalties = {
+        field: '' if policy is None or getattr(policy, field) is None else str(getattr(policy, field))
+        for field in REQUEST_PENALTY_FIELDS
+    }
+    contracts = Contract.objects.filter(domain=domain).order_by('name', 'id')
+    return {
+        'domain': domain.id,
+        'domain_name': domain.name,
+        'configured': policy is not None,
+        'penalties': penalties,
+        'contracts': [{
+            'id': contract.id,
+            'name': contract.name,
+            'active': contract.active,
+            'shared_fields': [
+                field for field in contract.request_penalty_shared_fields
+                if field in REQUEST_PENALTY_FIELDS
+            ],
+            'penalties': {
+                field: str((contract.request_settings or {}).get(field, '') or '')
+                for field in REQUEST_PENALTY_FIELDS
+            },
+        } for contract in contracts],
+    }
+
+
+@api_view(['GET', 'PUT'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def contract_request_penalties(request):
+    domain_id = request.query_params.get('domain') or request.data.get('domain')
+    domain = get_object_or_404(Domain, id=domain_id, active=True)
+    if not _can_manage_build_workspace(request.user, domain):
+        return _build_workspace_forbidden_response()
+    if request.method == 'GET':
+        return Response(_request_penalty_payload(domain))
+
+    raw_penalties = request.data.get('penalties')
+    rows = request.data.get('contracts')
+    if not isinstance(raw_penalties, dict) or not isinstance(rows, list):
+        return Response(
+            {'detail': 'Penalties and contract selections are required.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        penalties = {
+            field: _request_penalty_value(raw_penalties.get(field))
+            for field in REQUEST_PENALTY_FIELDS
+        }
+    except ValidationError as exc:
+        return Response({'detail': str(exc.detail[0])}, status=status.HTTP_400_BAD_REQUEST)
+
+    contracts = {
+        contract.id: contract
+        for contract in Contract.objects.filter(domain=domain)
+    }
+    submitted_ids = {int(row.get('id', 0)) for row in rows if isinstance(row, dict)}
+    if submitted_ids != set(contracts):
+        return Response(
+            {'detail': 'Every contract in this domain must be included.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    with transaction.atomic():
+        policy, _ = DomainRequestPenaltyPolicy.objects.update_or_create(
+            domain=domain,
+            defaults=penalties,
+        )
+        for row in rows:
+            contract = contracts[int(row['id'])]
+            shared_fields = [
+                field for field in row.get('shared_fields', [])
+                if field in REQUEST_PENALTY_FIELDS
+            ]
+            settings = dict(contract.request_settings or {})
+            for field in shared_fields:
+                settings[field] = '' if penalties[field] is None else str(penalties[field])
+            contract.request_settings = settings
+            contract.request_penalty_shared_fields = shared_fields
+            contract.save(update_fields=[
+                'request_settings', 'request_penalty_shared_fields', 'updated_at',
+            ])
+        first_contract = next(iter(contracts.values()), None)
+        if first_contract:
+            _mark_contract_domain_scores_stale(first_contract)
+    return Response(_request_penalty_payload(domain))
 
 
 def _contract_user_override_payload(assignment, *, include_rules=False):

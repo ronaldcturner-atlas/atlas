@@ -1257,6 +1257,7 @@ class Contract(models.Model):
     night_settings = models.JSONField(default=dict, blank=True)
     weekend_settings = models.JSONField(default=dict, blank=True)
     request_settings = models.JSONField(default=dict, blank=True)
+    request_penalty_shared_fields = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -1271,6 +1272,25 @@ class Contract(models.Model):
                 name='unique_contract_name_per_domain',
             ),
         ]
+
+
+class DomainRequestPenaltyPolicy(models.Model):
+    """Domain defaults that contracts may follow one priority at a time."""
+
+    domain = models.OneToOneField(
+        Domain,
+        on_delete=models.CASCADE,
+        related_name='request_penalty_policy',
+    )
+    weight_fixed = models.PositiveIntegerField(null=True, blank=True)
+    weight_high = models.PositiveIntegerField(null=True, blank=True)
+    weight_medium = models.PositiveIntegerField(null=True, blank=True)
+    weight_low = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'{self.domain.name}: request penalties'
 
 
 class ContractUserAssignment(models.Model):

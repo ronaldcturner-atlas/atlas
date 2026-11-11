@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import SharedRulesView from './SharedRulesView'
 import UserOverridesView, { UserOverrideModal } from './UserOverridesView'
+import RequestPenaltiesView from './RequestPenaltiesView'
 import { readSessionString, writeSessionSelection } from '../utils/sessionSelection'
 import { API_BASE } from '../api'
 
@@ -66,6 +67,8 @@ type ContractRecord = {
   night_settings: NightSettings
   weekend_settings: WeekendSettings
   request_settings: RequestSettings
+  request_penalty_shared_fields: Array<keyof Pick<RequestSettings, 'weight_fixed' | 'weight_high' | 'weight_medium' | 'weight_low'>>
+  shared_request_penalties: Partial<Record<keyof Pick<RequestSettings, 'weight_fixed' | 'weight_high' | 'weight_medium' | 'weight_low'>, string>>
   assigned_users: Array<{ id: number; assignment_id: number; name: string; has_overrides: boolean; override_count: number }>
   assigned_users_count: number
   shared_rules: SharedContractRule[]
@@ -239,6 +242,8 @@ type ContractFormState = {
   night_settings: NightSettings
   weekend_settings: WeekendSettings
   request_settings: RequestSettings
+  request_penalty_shared_fields: ContractRecord['request_penalty_shared_fields']
+  shared_request_penalties: ContractRecord['shared_request_penalties']
 }
 
 type ContractTab = 'summary' | 'workload' | 'facilities' | 'shifts' | 'nights' | 'weekends' | 'users'
@@ -376,6 +381,8 @@ function emptyFormState(): ContractFormState {
       weight_high: '',
       weight_fixed: '',
     },
+    request_penalty_shared_fields: [],
+    shared_request_penalties: {},
   }
 }
 
@@ -545,6 +552,8 @@ function normalizeContractToForm(contract: ContractRecord): ContractFormState {
         : fallback.weekend_settings.period_rules).map((rule) => normalizeWeekendRule(rule as Partial<WeekendPeriodRule> & Record<string, unknown>)),
     },
     request_settings: normalizedRequestSettings,
+    request_penalty_shared_fields: Array.isArray(contract.request_penalty_shared_fields) ? contract.request_penalty_shared_fields : [],
+    shared_request_penalties: contract.shared_request_penalties || {},
   }
 }
 
@@ -663,7 +672,7 @@ function isActiveValue(value: unknown) {
 }
 
 export default function ContractsView() {
-  const [pageTab, setPageTab] = useState<'contracts' | 'shared_rules' | 'user_overrides'>('contracts')
+  const [pageTab, setPageTab] = useState<'contracts' | 'shared_rules' | 'request_penalties' | 'user_overrides'>('contracts')
   const [contracts, setContracts] = useState<ContractRecord[]>([])
   const [domains, setDomains] = useState<Domain[]>([])
   const [facilities, setFacilities] = useState<Facility[]>([])
@@ -1057,11 +1066,15 @@ export default function ContractsView() {
       loadContracts(showInactive, regionFilter, domainFilter).catch((loadError) => {
         setError(loadError instanceof Error ? loadError.message : 'Unable to refresh contracts.')
       })
-    }} onShowUserOverrides={() => setPageTab('user_overrides')} />
+    }} onShowRequestPenalties={() => setPageTab('request_penalties')} onShowUserOverrides={() => setPageTab('user_overrides')} />
+  }
+
+  if (pageTab === 'request_penalties') {
+    return <RequestPenaltiesView onShowContracts={() => setPageTab('contracts')} onShowSharedRules={() => setPageTab('shared_rules')} onShowUserOverrides={() => setPageTab('user_overrides')} />
   }
 
   if (pageTab === 'user_overrides') {
-    return <UserOverridesView onShowContracts={() => setPageTab('contracts')} onShowSharedRules={() => setPageTab('shared_rules')} />
+    return <UserOverridesView onShowContracts={() => setPageTab('contracts')} onShowSharedRules={() => setPageTab('shared_rules')} onShowRequestPenalties={() => setPageTab('request_penalties')} />
   }
 
   return (
@@ -1069,6 +1082,7 @@ export default function ContractsView() {
       <div className="contract-page-tabs" role="tablist">
         <button type="button" className="active" aria-selected="true">Contracts</button>
         <button type="button" onClick={() => setPageTab('shared_rules')}>Shared Rules</button>
+        <button type="button" onClick={() => setPageTab('request_penalties')}>Request Penalties</button>
         <button type="button" onClick={() => setPageTab('user_overrides')}>User Overrides</button>
       </div>
       <div className="facilities-header contracts-header">
@@ -1840,7 +1854,7 @@ export default function ContractsView() {
                         <h5>Low</h5>
                         <div className="contract-value-penalty-row">
                           <label className="facility-field"><span>Maximum</span><input type="number" value={formState.request_settings.low_request_limit} onChange={(event) => setFormState((current) => ({ ...current, request_settings: { ...current.request_settings, low_request_limit: event.target.value } }))} disabled={formState.request_settings.low_request_unlimited} /></label>
-                          <label className="facility-field"><span>Penalty</span><input type="number" value={formState.request_settings.weight_low} onChange={(event) => setFormState((current) => ({ ...current, request_settings: { ...current.request_settings, weight_low: event.target.value } }))} /></label>
+                          <label className="facility-field"><span>Penalty{formState.request_penalty_shared_fields.includes('weight_low') ? ' · Shared' : ''}</span><input type="number" value={formState.request_settings.weight_low} disabled={formState.request_penalty_shared_fields.includes('weight_low')} onChange={(event) => setFormState((current) => ({ ...current, request_settings: { ...current.request_settings, weight_low: event.target.value } }))} /></label>
                         </div>
                         <label className="contract-request-allowed-item contract-priority-low-unlimited"><input type="checkbox" checked={formState.request_settings.low_request_unlimited} onChange={(event) => setFormState((current) => ({ ...current, request_settings: { ...current.request_settings, low_request_unlimited: event.target.checked } }))} /><span>Unlimited</span></label>
                       </section>
@@ -1848,14 +1862,14 @@ export default function ContractsView() {
                         <h5>Medium</h5>
                         <div className="contract-value-penalty-row">
                           <label className="facility-field"><span>Maximum</span><input type="number" value={formState.request_settings.medium_request_limit} onChange={(event) => setFormState((current) => ({ ...current, request_settings: { ...current.request_settings, medium_request_limit: event.target.value } }))} /></label>
-                          <label className="facility-field"><span>Penalty</span><input type="number" value={formState.request_settings.weight_medium} onChange={(event) => setFormState((current) => ({ ...current, request_settings: { ...current.request_settings, weight_medium: event.target.value } }))} /></label>
+                          <label className="facility-field"><span>Penalty{formState.request_penalty_shared_fields.includes('weight_medium') ? ' · Shared' : ''}</span><input type="number" value={formState.request_settings.weight_medium} disabled={formState.request_penalty_shared_fields.includes('weight_medium')} onChange={(event) => setFormState((current) => ({ ...current, request_settings: { ...current.request_settings, weight_medium: event.target.value } }))} /></label>
                         </div>
                       </section>
                       <section className="contract-priority-card">
                         <h5>High</h5>
                         <div className="contract-value-penalty-row">
                           <label className="facility-field"><span>Maximum</span><input type="number" value={formState.request_settings.high_request_limit} onChange={(event) => setFormState((current) => ({ ...current, request_settings: { ...current.request_settings, high_request_limit: event.target.value } }))} /></label>
-                          <label className="facility-field"><span>Penalty</span><input type="number" value={formState.request_settings.weight_high} onChange={(event) => setFormState((current) => ({ ...current, request_settings: { ...current.request_settings, weight_high: event.target.value } }))} /></label>
+                          <label className="facility-field"><span>Penalty{formState.request_penalty_shared_fields.includes('weight_high') ? ' · Shared' : ''}</span><input type="number" value={formState.request_settings.weight_high} disabled={formState.request_penalty_shared_fields.includes('weight_high')} onChange={(event) => setFormState((current) => ({ ...current, request_settings: { ...current.request_settings, weight_high: event.target.value } }))} /></label>
                         </div>
                       </section>
                       <section className="contract-priority-card contract-priority-single-rule">
@@ -1864,7 +1878,7 @@ export default function ContractsView() {
                       </section>
                       <section className="contract-priority-card contract-priority-single-rule contract-priority-admin-card">
                         <h5>Fixed</h5>
-                        <label className="facility-field"><span>Penalty</span><input type="number" value={formState.request_settings.weight_fixed} onChange={(event) => setFormState((current) => ({ ...current, request_settings: { ...current.request_settings, weight_fixed: event.target.value } }))} /></label>
+                        <label className="facility-field"><span>Penalty{formState.request_penalty_shared_fields.includes('weight_fixed') ? ' · Shared' : ''}</span><input type="number" value={formState.request_settings.weight_fixed} disabled={formState.request_penalty_shared_fields.includes('weight_fixed')} onChange={(event) => setFormState((current) => ({ ...current, request_settings: { ...current.request_settings, weight_fixed: event.target.value } }))} /></label>
                         <small>Admin only</small>
                       </section>
                     </div>

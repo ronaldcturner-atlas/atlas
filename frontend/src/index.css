@@ -771,6 +771,15 @@ select option:checked{
 .contract-page-tabs{display:flex;gap:8px;margin-bottom:18px;border-bottom:1px solid #40516a}
 .contract-page-tabs button{border:0;border-bottom:3px solid transparent;background:transparent;color:#c7d2e3;padding:10px 14px;font-weight:700;cursor:pointer}
 .contract-page-tabs button.active{border-bottom-color:#8b7cf6;color:#fff}
+.request-penalty-intro{margin:0 0 12px;padding:10px 12px;border:1px solid #8b7cf6;border-radius:8px;background:#2d2850;color:#e8e4ff}
+.request-penalty-values{display:flex;align-items:end;gap:12px;margin-bottom:12px;padding:12px;border:1px solid #40516a;border-radius:10px}
+.request-penalty-values .facility-field{width:112px}
+.request-penalty-values input{width:100%}
+.request-penalty-actions{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+.request-penalty-actions .primary-action{margin-left:auto}
+.request-penalty-table th:not(:first-child),.request-penalty-table td:not(:first-child){width:170px;text-align:center}
+.request-penalty-choice{display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.request-penalty-choice span{font-size:12px}
 .shared-rule-status-filter{display:flex;gap:14px;align-items:center;min-height:38px;padding:0 10px;border:1px solid #52627a;border-radius:6px}
 .shared-rule-status-filter label{display:flex;gap:6px;align-items:center}
 .shared-rule-contract-chips{display:flex;flex-wrap:wrap;gap:5px}
@@ -1858,6 +1867,8 @@ select option {
 .schedule-light-theme .contract-page-tabs button{color:#64748b}
 .schedule-light-theme .contract-page-tabs button:hover{color:#3730a3}
 .schedule-light-theme .contract-page-tabs button.active{border-bottom-color:#4f46e5;color:#3730a3}
+.schedule-light-theme .request-penalty-intro{border-color:#c4b5fd;background:#f5f3ff;color:#4c1d95}
+.schedule-light-theme .request-penalty-values{border-color:#dbe2ea;background:#f8fafc}
 .schedule-light-theme .user-name-button{color:#334155}
 .schedule-light-theme .user-name-button:hover{color:#4338ca}
 .schedule-light-theme .user-domain-filters button{border-color:#cbd5e1;background:#fff;color:#475569}
