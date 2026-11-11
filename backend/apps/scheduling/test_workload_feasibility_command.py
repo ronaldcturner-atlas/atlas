@@ -67,7 +67,12 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
         self.assertEqual(report['status'], 'maximum_infeasible')
         self.assertEqual(report['fte_adjustment_preview']['direction'], 'increase_maximum')
         self.assertEqual(report['fte_adjustment_preview']['required_adjustment_hours'], 10)
-        self.assertEqual(report['fte_adjustment_preview']['recommended_target_change_percent'], 250)
+        self.assertFalse(report['fte_adjustment_preview']['can_preview'])
+        self.assertEqual(report['fte_adjustment_preview']['proposals'], [])
+        self.assertIn(
+            'monthly or weekly Contract limits remain binding',
+            report['fte_adjustment_preview']['reason'],
+        )
 
     def test_maximum_adjustment_crosses_whole_shift_capacity_in_one_pass(self):
         physician_rows = [
@@ -106,6 +111,98 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
             for row in preview['proposals']
         ))
 
+    def test_maximum_adjustment_can_raise_zero_bounds_without_changing_targets(self):
+        physician_rows = [
+            {
+                'physician_id': index,
+                'physician': f'Physician {index}',
+                'fte': 1.0,
+                'current_target_hours': 0.0,
+                'effective_min_hours': 0.0,
+                'effective_max_hours': 0.0,
+            }
+            for index in range(1, 3)
+        ]
+
+        preview = _target_adjustment_preview(
+            'maximum_infeasible',
+            physician_rows,
+            Decimal('20'),
+            Decimal('0'),
+            Decimal('0'),
+            Decimal('10'),
+        )
+
+        self.assertTrue(preview['can_preview'])
+        self.assertEqual(preview['recommended_bound_change_percent'], None)
+        self.assertTrue(all(
+            row['proposed_target_hours'] == 0.0
+            and row['proposed_minimum_hours'] == 0.0
+            and row['proposed_maximum_hours'] == 10.0
+            for row in preview['proposals']
+        ))
+
+    def test_adjustment_uses_only_block_capacity_not_binding_month_limits(self):
+        physician_rows = [
+            {
+                'physician_id': 1,
+                'physician': 'Month Bound',
+                'fte': 1.0,
+                'current_target_hours': 120.0,
+                'effective_min_hours': 115.0,
+                'effective_max_hours': 125.0,
+                '_maximum_target_adjustment_capacity_hours': 0.0,
+            },
+            {
+                'physician_id': 2,
+                'physician': 'Block Adjustable',
+                'fte': 1.0,
+                'current_target_hours': 120.0,
+                'effective_min_hours': 115.0,
+                'effective_max_hours': 125.0,
+                '_maximum_target_adjustment_capacity_hours': 60.0,
+            },
+        ]
+
+        preview = _target_adjustment_preview(
+            'maximum_infeasible',
+            physician_rows,
+            Decimal('290'),
+            Decimal('0'),
+            Decimal('250'),
+            Decimal('1'),
+        )
+
+        self.assertTrue(preview['can_preview'])
+        self.assertEqual(preview['required_adjustment_hours'], 40.0)
+        self.assertEqual(len(preview['proposals']), 1)
+        self.assertEqual(preview['proposals'][0]['physician'], 'Block Adjustable')
+        self.assertEqual(preview['proposals'][0]['proposed_maximum_hours'], 165.0)
+
+    def test_adjustment_refuses_repeating_when_non_block_capacity_is_insufficient(self):
+        physician_rows = [{
+            'physician_id': 1,
+            'physician': 'Month Bound',
+            'fte': 1.0,
+            'current_target_hours': 120.0,
+            'effective_min_hours': 115.0,
+            'effective_max_hours': 125.0,
+            '_maximum_target_adjustment_capacity_hours': 10.0,
+        }]
+
+        preview = _target_adjustment_preview(
+            'maximum_infeasible',
+            physician_rows,
+            Decimal('145'),
+            Decimal('0'),
+            Decimal('125'),
+            Decimal('1'),
+        )
+
+        self.assertFalse(preview['can_preview'])
+        self.assertEqual(preview['proposals'], [])
+        self.assertIn('monthly or weekly Contract limits remain binding', preview['reason'])
+
     def test_adjustment_rebalances_shared_contract_baseline_after_membership_change(self):
         current_values = (
             (147, 142, 152),
@@ -142,11 +239,11 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
         self.assertTrue(preview['can_preview'])
         self.assertEqual(
             {row['proposed_target_hours'] for row in preview['proposals']},
-            {155.0},
+            {120.0, 147.0},
         )
         self.assertEqual(
             {row['proposed_minimum_hours'] for row in preview['proposals']},
-            {150.0},
+            {115.0, 142.0},
         )
         self.assertEqual(
             {row['proposed_maximum_hours'] for row in preview['proposals']},
@@ -253,8 +350,8 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
         preview = aggregate['fte_adjustment_preview']
         self.assertEqual(preview['direction'], 'decrease_minimum')
         self.assertEqual(preview['required_adjustment_hours'], 10.0)
-        self.assertEqual(preview['total_applicable_target_hours'], 26.0)
-        self.assertAlmostEqual(preview['recommended_target_change_percent'], 1000 / 26)
+        self.assertEqual(preview['total_applicable_bound_hours'], 12.0)
+        self.assertAlmostEqual(preview['recommended_target_change_percent'], 1000 / 12)
         self.assertEqual(preview['adjustment_hours_per_fte'], 7)
         # A ten-hour shift cannot be made feasible by lowering both six-hour
         # minimums to one hour: each would still consume a complete shift of
@@ -272,9 +369,9 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
             6.0,
         )
         self.assertTrue(all(
-            row['proposed_target_hours'] == int(row['proposed_target_hours'])
+            row['proposed_target_hours'] == row['current_target_hours']
             and row['proposed_minimum_hours'] == int(row['proposed_minimum_hours'])
-            and row['proposed_maximum_hours'] == int(row['proposed_maximum_hours'])
+            and row['proposed_maximum_hours'] == row['current_maximum_hours']
             for row in preview['proposals']
         ))
 
@@ -289,8 +386,8 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
         preview = aggregate['fte_adjustment_preview']
         self.assertEqual(preview['direction'], 'increase_maximum')
         self.assertEqual(preview['required_adjustment_hours'], 10.0)
-        self.assertEqual(preview['total_applicable_target_hours'], 4.0)
-        self.assertEqual(preview['recommended_target_change_percent'], 250.0)
+        self.assertEqual(preview['total_applicable_bound_hours'], 8.0)
+        self.assertEqual(preview['recommended_target_change_percent'], 125.0)
         self.assertEqual(preview['adjustment_hours_per_fte'], 7)
         # Raising both four-hour maxima to nine hours still permits zero
         # complete ten-hour shifts. One bound must cross ten hours instead.
@@ -306,6 +403,11 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
             sum(row['proposed_bound_hours'] for row in preview['proposals']),
             14.0,
         )
+        self.assertTrue(all(
+            row['proposed_target_hours'] == row['current_target_hours']
+            and row['proposed_minimum_hours'] == row['current_minimum_hours']
+            for row in preview['proposals']
+        ))
 
     def test_manual_only_capacity_counts_only_exact_fixed_coverage(self):
         self.instance.required_staffing = 2
@@ -408,7 +510,7 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
         self.assertEqual(aggregate['total_maximum_minus_available'], -10.0)
         self.assertEqual(
             aggregate['fte_adjustment_preview']['recommended_target_change_percent'],
-            100.0,
+            125.0,
         )
         self.assertEqual(report['reduced_contract_focus'][0]['physician'], 'Workload Turner')
 

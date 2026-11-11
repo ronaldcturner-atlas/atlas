@@ -46,3 +46,12 @@ describe('Optimizer score freshness notice', () => {
     expect(styles).toContain('background:#fffbeb;color:#92400e;font-size:12px;font-weight:700')
   })
 })
+
+describe('Grouped optimizer Stop', () => {
+  it('treats a lane that finishes during the Stop request as a normal race', () => {
+    expect(buildWorkspaceSource).toContain('const stopOptimizerSearch = async (runs: OptimizerRun[]) =>')
+    expect(buildWorkspaceSource).toContain('response.status !== 409')
+    expect(buildWorkspaceSource).toContain("'This search has already finished or is completing its final check.'")
+    expect(buildWorkspaceSource).not.toContain('await Promise.all(runs.map((run) => stopOptimizer(run.id)))')
+  })
+})

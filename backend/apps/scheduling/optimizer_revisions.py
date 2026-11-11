@@ -27,7 +27,7 @@ TEMPORAL_V2_REVISION = 'v2.temporal.1'
 WEEKEND_EXCHANGE_V2_REVISION = 'v2.weekend-exchange.1'
 TEMPORAL_ESCALATION_V2_REVISION = 'v2.temporal-escalation.1'
 TEMPORAL_TARGETING_V2_REVISION = 'v2.temporal-targeting.1'
-CURRENT_SCORING_REVISION = 'score.2026-10-17.1'
+CURRENT_SCORING_REVISION = 'score.2026-11-10.1'
 SUPPORTED_V2_REVISIONS = frozenset({
     STABLE_V2_REVISION,
     CIRCADIAN_V2_REVISION,
@@ -138,6 +138,23 @@ def configured_scoring_revision():
     if len(revision) > 64:
         raise ValueError('Scoring revision must be 64 characters or fewer.')
     return revision
+
+
+def optimizer_run_score_is_stale(optimizer_run):
+    """Treat a scored run from a prior scoring revision as stale.
+
+    Historical runs with no recorded revision retain their legacy behavior, but
+    once a run records a scoring revision it may only be previewed or published
+    under that same configured revision.
+    """
+    run_revision = str(getattr(optimizer_run, 'scoring_revision', '') or '').strip()
+    return bool(
+        getattr(optimizer_run, 'score_is_stale', False)
+        or (
+            run_revision
+            and run_revision != configured_scoring_revision()
+        )
+    )
 
 
 def code_release_identifier():

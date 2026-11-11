@@ -6,6 +6,7 @@ import subprocess
 import sys
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from time import monotonic
 
 from django.conf import settings
@@ -450,15 +451,24 @@ class Command(BaseCommand):
             'optimizer_run__created_by', 'source_run',
         ).get(pk=control_id)
         lane_group_id = control.optimizer_run.telemetry_group_id
-        effective_job_timeout_seconds = (
-            float(job_timeout_seconds)
-            if job_timeout_seconds is not None
-            else float(control.optimizer_run.max_runtime_seconds) + 60
+        wall_started_at = control.started_at or timezone.now()
+        optimizer_wall_deadline = wall_started_at + timedelta(
+            seconds=float(control.optimizer_run.max_runtime_seconds),
         )
         recorded_runtime_seconds = max(
-            (timezone.now() - control.started_at).total_seconds(),
+            (timezone.now() - wall_started_at).total_seconds(),
             0.0,
-        ) if control.started_at is not None else 0.0
+        )
+        remaining_wall_seconds = max(
+            (optimizer_wall_deadline - timezone.now()).total_seconds(),
+            0.0,
+        )
+        effective_job_timeout_seconds = min(
+            float(job_timeout_seconds)
+            if job_timeout_seconds is not None
+            else remaining_wall_seconds + 60,
+            remaining_wall_seconds + 60,
+        )
         optimizer_runtime_deadline = monotonic() + max(
             float(control.optimizer_run.max_runtime_seconds)
             - recorded_runtime_seconds,
@@ -524,7 +534,13 @@ class Command(BaseCommand):
 
         def stop_requested():
             now = monotonic()
-            if now >= optimizer_runtime_deadline:
+            # ``monotonic()`` pauses while the Windows-hosted Docker VM is
+            # suspended. Enforce the persisted wall-clock deadline as well so
+            # a three-hour Run cannot become an overnight Run after sleep.
+            if (
+                timezone.now() >= optimizer_wall_deadline
+                or now >= optimizer_runtime_deadline
+            ):
                 stopped[0] = True
                 return True
             if now - last_poll[0] >= 0.5:

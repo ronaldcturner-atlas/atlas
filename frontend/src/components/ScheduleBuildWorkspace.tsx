@@ -2139,26 +2139,35 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
     }
   }
 
-  const stopOptimizer = async (runId: number) => {
+  const stopOptimizerSearch = async (runs: OptimizerRun[]) => {
     const versionId = context?.selected_version?.id
-    if (!versionId) return
-    setStoppingOptimizerRunIds((ids) => ids.includes(runId) ? ids : [...ids, runId])
+    if (!versionId || runs.length === 0) return
+    const runIds = runs.map((run) => run.id)
+    setStoppingOptimizerRunIds((ids) => [...new Set([...ids, ...runIds])])
+    setError(null)
     try {
-      const response = await fetch(`${API_BASE}/schedule-versions/${versionId}/stop-optimizer/`, {
-        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ optimizer_run_id: runId }),
-      })
-      const data = await response.json().catch(() => null)
-      if (!response.ok) throw new Error(apiError(data, 'Unable to request Stop.'))
-      setNotice(data.detail)
+      const results = await Promise.all(runIds.map(async (runId) => {
+        const response = await fetch(`${API_BASE}/schedule-versions/${versionId}/stop-optimizer/`, {
+          method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ optimizer_run_id: runId }),
+        })
+        const data = await response.json().catch(() => null)
+        return { runId, response, data }
+      }))
+      const failures = results.filter(({ response }) => !response.ok && response.status !== 409)
+      if (failures.length > 0) {
+        const failure = failures[0]
+        throw new Error(apiError(failure.data, 'Unable to request Stop.'))
+      }
+      const accepted = results.find(({ response }) => response.ok)
+      setNotice(
+        accepted?.data?.detail
+        ?? 'This search has already finished or is completing its final check.',
+      )
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Unable to request Stop.')
-      setStoppingOptimizerRunIds((ids) => ids.filter((id) => id !== runId))
+      setStoppingOptimizerRunIds((ids) => ids.filter((id) => !runIds.includes(id)))
     }
-  }
-
-  const stopOptimizerSearch = async (runs: OptimizerRun[]) => {
-    await Promise.all(runs.map((run) => stopOptimizer(run.id)))
   }
 
   const recalculateScore = async () => {

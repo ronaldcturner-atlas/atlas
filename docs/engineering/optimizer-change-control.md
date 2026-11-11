@@ -122,7 +122,7 @@ The promotion record must contain:
 ## Current baseline
 
 - Stable optimizer revision: `v2.stable.2026-10-17`
-- Scoring revision: `score.2026-10-17.1`
+- Scoring revision: `score.2026-11-10.1`
 - Canonical local comparison source: Run 167
 
 Runs created before revision pinning intentionally retain blank provenance

@@ -13,18 +13,17 @@ try {
         throw "docker compose up -d failed with exit code $LASTEXITCODE."
     }
 
-    $keepAwakeScript = Join-Path $projectRoot 'tools\keep-awake-while-optimizing.ps1'
-    if (Test-Path -LiteralPath $keepAwakeScript) {
-        Start-Process `
-            -FilePath 'powershell.exe' `
-            -ArgumentList @(
-                '-NoProfile',
-                '-File',
-                ('"{0}"' -f $keepAwakeScript),
-                '-ProjectRoot',
-                ('"{0}"' -f $projectRoot)
-            ) `
-            -WindowStyle Hidden
+    $keepAwakeInstaller = Join-Path $projectRoot 'tools\install-keep-awake-startup.ps1'
+    if (Test-Path -LiteralPath $keepAwakeInstaller) {
+        & powershell.exe `
+            -NoProfile `
+            -ExecutionPolicy Bypass `
+            -File $keepAwakeInstaller `
+            -ProjectRoot $projectRoot `
+            -StartNow
+        if ($LASTEXITCODE -ne 0) {
+            throw "Unable to install the ATLAS optimizer keep-awake watcher."
+        }
     }
 
     Write-Host ''

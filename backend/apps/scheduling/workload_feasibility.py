@@ -127,8 +127,12 @@ def _request_off_feasibility(
     instances, contract_assignments, schedule_requests,
     manual_only_fixed_coverage=None,
 ):
-    """Find dates that cannot cover concurrent slots if requests off are honored."""
+    """Find dates that cannot cover concurrent slots if Fixed/High requests off are honored."""
     manual_only_fixed_coverage = manual_only_fixed_coverage or {}
+    feasibility_weights = {
+        ScheduleRequest.Weight.FIXED,
+        ScheduleRequest.Weight.HIGH,
+    }
     instances_by_date = defaultdict(list)
     for instance in instances:
         instances_by_date[instance.date].append(instance)
@@ -146,6 +150,8 @@ def _request_off_feasibility(
 
     requests_by_physician_date = defaultdict(list)
     for schedule_request in schedule_requests:
+        if schedule_request.weight not in feasibility_weights:
+            continue
         requests_by_physician_date[
             (schedule_request.physician_id, schedule_request.date)
         ].append(schedule_request)
@@ -250,13 +256,14 @@ def _request_off_feasibility(
         'dates_checked': len(instances_by_date),
         'affected_dates': affected_dates,
         'interpretation': (
-            'Every date has enough request-free, facility-eligible physicians for its concurrent staffing needs.'
+            'Every date has enough Fixed/High-request-free, facility-eligible physicians for its concurrent staffing needs.'
             if feasible else
-            f'{len(affected_dates)} date(s) cannot be fully staffed if all requests off are honored.'
+            f'{len(affected_dates)} date(s) cannot be fully staffed if all Fixed and High requests off are honored.'
         ),
         'scope_note': (
-            'Honors all day-off and shift-off requests regardless of request weight and accounts for facility '
-            'eligibility, overlapping shifts, and exact fixed coverage from manual-only physicians. '
+            'Honors Fixed and High day-off and shift-off requests and accounts for facility eligibility, '
+            'overlapping shifts, and exact fixed coverage from manual-only physicians. Medium and Low '
+            'requests remain optimizer preferences and do not reduce feasibility capacity. '
             'Manual-only physicians are not treated as available for other shifts. It does not include rest '
             'rules, workload limits, or other cross-date constraints.'
         ),
@@ -304,20 +311,28 @@ def _target_adjustment_preview(
     hour_granularity=None,
 ):
     if status == 'maximum_infeasible':
+        capacity_key = '_maximum_target_adjustment_capacity_hours'
         candidates = [
             row for row in physician_rows
             if row['effective_max_hours'] is not None
-            and Decimal(str(row.get('current_target_hours') or 0)) > 0
+            and (
+                row.get(capacity_key) is None
+                or Decimal(str(row.get(capacity_key) or 0)) > 0
+            )
         ]
         required = available_hours - total_max
         direction = 'increase_maximum'
         current_key = 'effective_max_hours'
     elif status == 'minimum_infeasible':
+        capacity_key = '_minimum_target_adjustment_capacity_hours'
         candidates = [
             row for row in physician_rows
             if row['effective_min_hours'] is not None
             and row['effective_min_hours'] > 0
-            and Decimal(str(row.get('current_target_hours') or 0)) > 0
+            and (
+                row.get(capacity_key) is None
+                or Decimal(str(row.get(capacity_key) or 0)) > 0
+            )
         ]
         required = aggregate_min - available_hours
         direction = 'decrease_minimum'
@@ -325,53 +340,128 @@ def _target_adjustment_preview(
     else:
         return None
 
-    total_target = sum(
-        (Decimal(str(row['current_target_hours'])) for row in candidates),
+    capacities = {
+        row['physician_id']: (
+            None
+            if row.get(capacity_key) is None
+            else Decimal(str(row[capacity_key]))
+        )
+        for row in candidates
+    }
+    if any(capacity is None for capacity in capacities.values()):
+        total_capacity = None
+    elif hour_granularity is not None and hour_granularity > 0:
+        total_capacity = Decimal('0')
+        for row in candidates:
+            current = Decimal(str(row[current_key]))
+            capacity = capacities[row['physician_id']] or Decimal('0')
+            if direction == 'increase_maximum':
+                total_capacity += (
+                    _floor_to_granularity(current + capacity, hour_granularity)
+                    - _floor_to_granularity(current, hour_granularity)
+                )
+            else:
+                total_capacity += (
+                    _ceil_to_granularity(current, hour_granularity)
+                    - _ceil_to_granularity(
+                        max(current - capacity, Decimal('0')),
+                        hour_granularity,
+                    )
+                )
+    else:
+        total_capacity = sum(capacities.values(), Decimal('0'))
+    total_bound = sum(
+        (Decimal(str(row[current_key])) for row in candidates),
         Decimal('0'),
     )
-    if not candidates or total_target <= 0:
+    allocation_weights = {
+        row['physician_id']: max(Decimal(str(row[current_key])), Decimal('0'))
+        for row in candidates
+    }
+    total_weight = sum(allocation_weights.values(), Decimal('0'))
+    if candidates and total_weight <= 0:
+        allocation_weights = {
+            row['physician_id']: max(
+                Decimal(str(row.get('fte') or 0)), Decimal('1'),
+            )
+            for row in candidates
+        }
+        total_weight = sum(allocation_weights.values(), Decimal('0'))
+    if not candidates:
+        has_positive_bounded_rows = any(
+            row.get(current_key) is not None
+            and Decimal(str(row.get(current_key) or 0)) > 0
+            for row in physician_rows
+        )
         return {
             'direction': direction,
             'required_adjustment_hours': _number(required),
-            'total_applicable_target_hours': _number(total_target),
+            'total_applicable_target_hours': _number(total_bound),
+            'total_applicable_bound_hours': _number(total_bound),
             'recommended_target_change_percent': None,
+            'recommended_bound_change_percent': None,
             'adjustment_hours_per_fte': None,
             'proposals': [],
             'can_preview': False,
-            'reason': 'No applicable users have positive Block Target Hours and a bounded hour range.',
+            'reason': (
+                'Block Hours cannot resolve this workload gap because monthly or weekly '
+                'Contract limits remain binding. Review those Contract rules before '
+                'starting another optimizer run.'
+                if has_positive_bounded_rows else
+                'No applicable users have a positive adjustable workload bound.'
+            ),
+        }
+    if total_capacity is not None and total_capacity < required:
+        return {
+            'direction': direction,
+            'required_adjustment_hours': _number(required),
+            'total_applicable_target_hours': _number(total_bound),
+            'total_applicable_bound_hours': _number(total_bound),
+            'recommended_target_change_percent': None,
+            'recommended_bound_change_percent': None,
+            'adjustment_hours_per_fte': None,
+            'proposals': [],
+            'can_preview': False,
+            'reason': (
+                'Block Hours cannot resolve this workload gap because monthly or weekly '
+                'Contract limits remain binding. Review those Contract rules before '
+                'starting another optimizer run.'
+            ),
         }
 
-    base_rate = required / total_target
     adjustments = {row['physician_id']: Decimal('0') for row in candidates}
-    if direction == 'increase_maximum':
-        for row in candidates:
-            adjustments[row['physician_id']] = base_rate * Decimal(str(row['current_target_hours']))
-    else:
-        remaining = required
-        active = list(candidates)
-        while remaining > Decimal('0.000001') and active:
-            active_target = sum(
-                (Decimal(str(row['current_target_hours'])) for row in active),
-                Decimal('0'),
+    remaining = required
+    active = list(candidates)
+    while remaining > Decimal('0.000001') and active:
+        active_weight = sum(
+            (allocation_weights[row['physician_id']] for row in active),
+            Decimal('0'),
+        )
+        rate = remaining / active_weight
+        applied = Decimal('0')
+        next_active = []
+        for row in active:
+            physician_id = row['physician_id']
+            proposed = rate * allocation_weights[physician_id]
+            capacity = capacities[physician_id]
+            available_capacity = (
+                None if capacity is None else capacity - adjustments[physician_id]
             )
-            rate = remaining / active_target
-            applied = Decimal('0')
-            next_active = []
-            for row in active:
-                physician_id = row['physician_id']
-                current = Decimal(str(row[current_key])) - adjustments[physician_id]
-                proposed = rate * Decimal(str(row['current_target_hours']))
-                reduction = min(current, proposed)
-                adjustments[physician_id] += reduction
-                applied += reduction
-                if current - reduction > Decimal('0.000001'):
-                    next_active.append(row)
-            if applied <= Decimal('0.000001'):
-                break
-            remaining -= applied
-            active = next_active
+            change = (
+                proposed
+                if available_capacity is None
+                else min(available_capacity, proposed)
+            )
+            adjustments[physician_id] += change
+            applied += change
+            if available_capacity is None or available_capacity - change > Decimal('0.000001'):
+                next_active.append(row)
+        if applied <= Decimal('0.000001'):
+            break
+        remaining -= applied
+        active = next_active
 
-    # Block Hours are planned and edited as whole hours. Preserve the target-
+    # Block Hours are planned and edited as whole hours. Preserve the bound-
     # proportional distribution while apportioning the required aggregate
     # change into whole-hour user adjustments. Rounding the aggregate upward
     # prevents the recommendation itself from leaving the same feasibility
@@ -387,7 +477,7 @@ def _target_adjustment_preview(
         key=lambda row: (
             adjustments[row['physician_id']]
             - adjustments[row['physician_id']].to_integral_value(rounding=ROUND_FLOOR),
-            Decimal(str(row['current_target_hours'])),
+            allocation_weights[row['physician_id']],
         ),
         reverse=True,
     )
@@ -423,25 +513,41 @@ def _target_adjustment_preview(
         raw_units = {
             row['physician_id']: (
                 Decimal(required_units)
-                * Decimal(str(row['current_target_hours']))
-                / total_target
+                * allocation_weights[row['physician_id']]
+                / total_weight
             )
             for row in candidates
         }
         unit_capacities = {}
         for row in candidates:
             physician_id = row['physician_id']
-            if direction == 'decrease_minimum':
+            capacity = capacities[physician_id]
+            if capacity is None:
+                unit_capacities[physician_id] = None
+            elif direction == 'decrease_minimum':
                 current_achievable = _ceil_to_granularity(
                     Decimal(str(row[current_key])), hour_granularity,
                 )
+                lowest_achievable = _ceil_to_granularity(
+                    max(Decimal(str(row[current_key])) - capacity, Decimal('0')),
+                    hour_granularity,
+                )
                 unit_capacities[physician_id] = int(
-                    (current_achievable / hour_granularity).to_integral_value(
-                        rounding=ROUND_FLOOR,
-                    )
+                    ((current_achievable - lowest_achievable) / hour_granularity)
+                    .to_integral_value(rounding=ROUND_FLOOR)
                 )
             else:
-                unit_capacities[physician_id] = None
+                current_achievable = _floor_to_granularity(
+                    Decimal(str(row[current_key])), hour_granularity,
+                )
+                highest_achievable = _floor_to_granularity(
+                    Decimal(str(row[current_key])) + capacity,
+                    hour_granularity,
+                )
+                unit_capacities[physician_id] = int(
+                    ((highest_achievable - current_achievable) / hour_granularity)
+                    .to_integral_value(rounding=ROUND_FLOOR)
+                )
 
         allocated_units = {}
         for row in candidates:
@@ -461,7 +567,7 @@ def _target_adjustment_preview(
                 - raw_units[row['physician_id']].to_integral_value(
                     rounding=ROUND_FLOOR,
                 ),
-                Decimal(str(row['current_target_hours'])),
+                allocation_weights[row['physician_id']],
             ),
             reverse=True,
         )
@@ -588,11 +694,6 @@ def _target_adjustment_preview(
             if direction == 'increase_maximum'
             else current - adjustment
         )
-        proposed_target = (
-            current_target + adjustment
-            if direction == 'increase_maximum'
-            else current_target - adjustment
-        )
         proposals.append({
             'physician_id': row['physician_id'],
             'physician': row['physician'],
@@ -601,18 +702,19 @@ def _target_adjustment_preview(
             'current_minimum_hours': row['effective_min_hours'],
             'current_maximum_hours': row['effective_max_hours'],
             'adjustment_hours': _number(adjustment),
-            'proposed_target_hours': _number(max(proposed_target, Decimal('0'))),
+            'proposed_target_hours': _number(current_target),
             'proposed_minimum_hours': _number(
-                max(
-                    Decimal(str(row['effective_min_hours']))
-                    + (adjustment if direction == 'increase_maximum' else -adjustment),
+                Decimal(str(row['effective_min_hours']))
+                if direction == 'increase_maximum'
+                else max(
+                    Decimal(str(row['effective_min_hours'])) - adjustment,
                     Decimal('0'),
                 )
             ),
             'proposed_maximum_hours': (
                 _number(
                     Decimal(str(row['effective_max_hours']))
-                    + (adjustment if direction == 'increase_maximum' else -adjustment)
+                    + (adjustment if direction == 'increase_maximum' else Decimal('0'))
                 )
                 if row['effective_max_hours'] is not None else None
             ),
@@ -650,8 +752,16 @@ def _target_adjustment_preview(
     return {
         'direction': direction,
         'required_adjustment_hours': _number(required),
-        'total_applicable_target_hours': _number(total_target),
-        'recommended_target_change_percent': _number(base_rate * Decimal('100')),
+        'total_applicable_target_hours': _number(total_bound),
+        'total_applicable_bound_hours': _number(total_bound),
+        'recommended_target_change_percent': (
+            _number(required / total_bound * Decimal('100'))
+            if total_bound > 0 else None
+        ),
+        'recommended_bound_change_percent': (
+            _number(required / total_bound * Decimal('100'))
+            if total_bound > 0 else None
+        ),
         'adjustment_hours_per_fte': (
             _number((required / total_fte).to_integral_value(rounding=ROUND_CEILING))
             if total_fte > 0 else None
@@ -1901,6 +2011,27 @@ def build_workload_feasibility(
         )
         if baseline_maximum is None:
             baseline_maximum = physician_max
+        block_rule_rows = [
+            row for row in rule_rows if row['period'] == 'SCHEDULE_BLOCK'
+        ]
+        non_block_rule_rows = [
+            row for row in rule_rows if row['period'] != 'SCHEDULE_BLOCK'
+        ]
+        non_block_minimum, non_block_maximum = _aggregate_hour_rule_bounds(
+            non_block_rule_rows,
+        )
+        minimum_target_adjustment_capacity = (
+            max(physician_min - non_block_minimum, Decimal('0'))
+            if block_rule_rows else Decimal('0')
+        )
+        maximum_target_adjustment_capacity = (
+            (
+                None
+                if non_block_maximum is None
+                else max(non_block_maximum - physician_max, Decimal('0'))
+            )
+            if block_rule_rows else Decimal('0')
+        )
         adjustment_cohort_key = None
         if baseline_maximum is not None and rule_rows:
             adjustment_cohort_key = (
@@ -1943,6 +2074,14 @@ def build_workload_feasibility(
             '_adjustment_cohort_key': adjustment_cohort_key,
             '_adjustment_baseline_minimum_hours': _number(baseline_minimum),
             '_adjustment_baseline_maximum_hours': _number(baseline_maximum),
+            '_minimum_target_adjustment_capacity_hours': _number(
+                minimum_target_adjustment_capacity,
+            ),
+            '_maximum_target_adjustment_capacity_hours': (
+                None
+                if maximum_target_adjustment_capacity is None
+                else _number(maximum_target_adjustment_capacity)
+            ),
         }
         deficit_total = Decimal(str(physician_row['deficit_hours'] or 0))
         if detailed_run is not None and deficit_total > 0:
@@ -2019,6 +2158,8 @@ def build_workload_feasibility(
         row.pop('_adjustment_cohort_key', None)
         row.pop('_adjustment_baseline_minimum_hours', None)
         row.pop('_adjustment_baseline_maximum_hours', None)
+        row.pop('_minimum_target_adjustment_capacity_hours', None)
+        row.pop('_maximum_target_adjustment_capacity_hours', None)
     night_feasibility = _night_feasibility(
         version, instances, contract_assignments, optimizer_run,
         manual_only_fixed_coverage,

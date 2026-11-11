@@ -585,6 +585,19 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
     return map
   }, [block.end_date, block.start_date, calendarPhysicianIds, contextData?.visible_requests, forceUserView])
 
+  const requestCountsByDate = useMemo(() => {
+    const counts = new Map<string, Record<RequestScope, number>>()
+    for (const item of contextData?.visible_requests ?? []) {
+      if (!isDateWithinBlock(item.date, block.start_date, block.end_date)) {
+        continue
+      }
+      const current = counts.get(item.date) ?? { USER: 0, ADMIN: 0 }
+      current[item.request_scope] += 1
+      counts.set(item.date, current)
+    }
+    return counts
+  }, [block.end_date, block.start_date, contextData?.visible_requests])
+
   const filteredPhysicians = useMemo(() => {
     const query = physicianSearch.trim().toLowerCase()
     if (!query) {
@@ -1414,6 +1427,7 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
             {daysInGrid.map((cell) => {
               const dateKey = toIsoDateUtc(cell.date)
               const dateRequests = visibleRequestsByDate.get(dateKey) ?? []
+              const requestCounts = requestCountsByDate.get(dateKey) ?? { USER: 0, ADMIN: 0 }
               const isSelected = dateKey === selectedDate
               const isBulkPending = (
                 calendarRequestView === 'BULK'
@@ -1465,8 +1479,11 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
                 >
                   <div className="request-day-header">
                     <span>{cell.date.getUTCDate()}</span>
-                    {(isBulkPending || isIndividualPending) && <span className="bulk-date-selection-indicator">Selected</span>}
+                    {isSchedulerMode && (
+                      <span className="request-day-counts">U: {requestCounts.USER}, A: {requestCounts.ADMIN}</span>
+                    )}
                   </div>
+                  {(isBulkPending || isIndividualPending) && <span className="bulk-date-selection-indicator">Selected</span>}
                   {dateRequests.map((item) => (
                     <RequestCalendarChip key={item.id} item={item} />
                   ))}

@@ -13,12 +13,18 @@ type ShiftColumn = {
   end_time: string
 }
 
+type MonthColumn = {
+  key: string
+  label: string
+}
+
 type StatisticsUser = {
   physician_id: number
   display_name: string
   first_name: string
   last_name: string
   total_hours: number
+  monthly_hours: Record<string, number>
   total_shifts: number
   weekend_shifts: number
   night_shifts: number
@@ -28,6 +34,7 @@ type StatisticsUser = {
 type StatisticsResponse = {
   optimizer_run: { id: number; run_number: number; final_score: string | number | null }
   schedule_block: { id: number; name: string; start_date: string; end_date: string }
+  month_columns: MonthColumn[]
   shift_columns: ShiftColumn[]
   users: StatisticsUser[]
 }
@@ -113,11 +120,12 @@ export default function OptimizerRunStatistics({ activeRunId }: Props) {
       {activeTab === 'summary' ? (
         <div className="optimizer-statistics-table-wrap">
           <table className="scheduler-table optimizer-statistics-summary-table">
-            <thead><tr><th>User</th><th>Total hours</th><th>Total shifts</th><th>Weekend shifts</th><th>Night shifts</th></tr></thead>
+            <thead><tr><th>User</th><th>Total hours</th>{data.month_columns.map((month) => <th key={month.key}>{month.label} hours</th>)}<th>Total shifts</th><th>Weekend shifts</th><th>Night shifts</th></tr></thead>
             <tbody>
               {data.users.map((user) => <tr key={user.physician_id}>
                 <th scope="row">{user.display_name}</th>
                 <td>{displayHours(user.total_hours)}</td>
+                {data.month_columns.map((month) => <td key={month.key}>{displayHours(user.monthly_hours[month.key] ?? 0)}</td>)}
                 <td>{user.total_shifts}</td>
                 <td>{user.weekend_shifts}</td>
                 <td>{user.night_shifts}</td>

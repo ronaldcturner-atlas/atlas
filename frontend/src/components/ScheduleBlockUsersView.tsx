@@ -39,6 +39,8 @@ type WorkloadRecommendation = {
   required_adjustment_hours: number
   recommended_target_change_percent: number | null
   adjustment_hours_per_fte: number | null
+  can_preview: boolean
+  reason: string | null
   proposals: Array<{
     physician_id: number
     physician: string
@@ -157,7 +159,7 @@ export default function ScheduleBlockUsersView({ blockId, onBack, backLabel = 'B
   const [workloadRecommendationStaged, setWorkloadRecommendationStaged] = useState(false)
   const [workloadRecommendationReviewing, setWorkloadRecommendationReviewing] = useState(false)
   const [workloadRecommendationRejected, setWorkloadRecommendationRejected] = useState(false)
-  const [workloadProposalTargets, setWorkloadProposalTargets] = useState<Record<number, string>>({})
+  const [workloadProposalBounds, setWorkloadProposalBounds] = useState<Record<number, string>>({})
 
   const load = async () => {
     setError('')
@@ -190,7 +192,7 @@ export default function ScheduleBlockUsersView({ blockId, onBack, backLabel = 'B
         setWorkloadRecommendationStaged(false)
         setWorkloadRecommendationReviewing(false)
         setWorkloadRecommendationRejected(false)
-        setWorkloadProposalTargets({})
+        setWorkloadProposalBounds({})
       })
       .catch((reason) => setError(displayError(reason)))
   }, [location.search])
@@ -272,20 +274,24 @@ export default function ScheduleBlockUsersView({ blockId, onBack, backLabel = 'B
 
   const reviewWorkloadRecommendation = () => {
     if (!workloadRecommendation) return
-    const proposalTargets = Object.fromEntries(
+    const proposalBounds = Object.fromEntries(
       workloadRecommendation.proposals
         .filter((proposal) => selected.has(proposal.physician_id))
         .map((proposal) => [
           proposal.physician_id,
-          String(Math.round(proposal.proposed_target_hours)),
+          String(Math.round(
+            workloadRecommendation.direction === 'increase_maximum'
+              ? Number(proposal.proposed_maximum_hours)
+              : proposal.proposed_minimum_hours,
+          )),
         ]),
     )
-    if (!Object.keys(proposalTargets).length) {
+    if (!Object.keys(proposalBounds).length) {
       setError('Select at least one user included in the workload recommendation.')
       return
     }
     setError('')
-    setWorkloadProposalTargets(proposalTargets)
+    setWorkloadProposalBounds(proposalBounds)
     setWorkloadRecommendationReviewing(true)
     setWorkloadRecommendationRejected(false)
   }
@@ -298,29 +304,29 @@ export default function ScheduleBlockUsersView({ blockId, onBack, backLabel = 'B
     try {
       const nextRows = rows.map((row) => {
         const proposal = proposals.get(row.physician_id)
-        const proposedTargetText = workloadProposalTargets[row.physician_id]
-        if (!proposal || proposedTargetText === undefined) return row
+        const proposedBoundText = workloadProposalBounds[row.physician_id]
+        if (!proposal || proposedBoundText === undefined) return row
         const currentTarget = Number(row.target_hours)
         const currentMinimum = Number(row.minimum_hours)
         const currentMaximum = row.maximum_hours === undefined || row.maximum_hours === ''
           ? null
           : Number(row.maximum_hours)
-        const proposedTarget = Number(proposedTargetText)
-        if (!Number.isInteger(proposedTarget) || proposedTarget < 0) {
-          throw new Error(`${row.name}: proposed Target Hours must be a nonnegative whole number.`)
+        const proposedBound = Number(proposedBoundText)
+        if (!Number.isInteger(proposedBound) || proposedBound < 0) {
+          throw new Error(`${row.name}: proposed workload bound must be a nonnegative whole number.`)
         }
-        const lowerRange = currentTarget - currentMinimum
-        const upperRange = currentMaximum === null ? null : currentMaximum - currentTarget
-        if (![currentTarget, currentMinimum, lowerRange].every(Number.isFinite)
-          || lowerRange < 0
-          || (upperRange !== null && (!Number.isFinite(upperRange) || upperRange < 0))) {
+        if (![currentTarget, currentMinimum].every(Number.isFinite)
+          || currentMinimum < 0
+          || (currentMaximum !== null && !Number.isFinite(currentMaximum))) {
           throw new Error(`${row.name}: review the current Target, Min, and Max Hours before applying the recommendation.`)
         }
-        const proposedMinimum = proposedTarget - lowerRange
-        if (proposedMinimum < 0) {
-          throw new Error(`${row.name}: the proposed target is too low to preserve the current minimum range.`)
+        if (workloadRecommendation.direction === 'increase_maximum' && proposedBound < Math.max(currentTarget, currentMinimum)) {
+          throw new Error(`${row.name}: proposed Maximum Hours cannot be below Target or Minimum Hours.`)
         }
-        const proposedMaximum = upperRange === null ? '' : String(proposedTarget + upperRange)
+        if (workloadRecommendation.direction === 'decrease_minimum'
+          && proposedBound > Math.min(currentTarget, currentMaximum ?? currentTarget)) {
+          throw new Error(`${row.name}: proposed Minimum Hours cannot exceed Target or Maximum Hours.`)
+        }
         const base = row.workload_adjustment_base_values && Object.keys(row.workload_adjustment_base_values).length
           ? row.workload_adjustment_base_values
           : Object.fromEntries(([
@@ -329,11 +335,18 @@ export default function ScheduleBlockUsersView({ blockId, onBack, backLabel = 'B
           ] as NumericPlanKey[]).map((key) => [key, row[key] ?? '']))
         return {
           ...row,
-          target_hours: String(proposedTarget),
-          minimum_hours: String(proposedMinimum),
-          maximum_hours: proposedMaximum,
-          min_hours_adjustment: String(lowerRange),
-          max_hours_adjustment: upperRange === null ? '' : String(upperRange),
+          minimum_hours: workloadRecommendation.direction === 'decrease_minimum'
+            ? String(proposedBound)
+            : row.minimum_hours,
+          maximum_hours: workloadRecommendation.direction === 'increase_maximum'
+            ? String(proposedBound)
+            : row.maximum_hours,
+          min_hours_adjustment: workloadRecommendation.direction === 'decrease_minimum'
+            ? String(currentTarget - proposedBound)
+            : row.min_hours_adjustment,
+          max_hours_adjustment: workloadRecommendation.direction === 'increase_maximum'
+            ? String(proposedBound - currentTarget)
+            : row.max_hours_adjustment,
           workload_adjusted: true,
           workload_adjustment_base_values: base,
           apply_workload_adjustment: true,
@@ -355,7 +368,7 @@ export default function ScheduleBlockUsersView({ blockId, onBack, backLabel = 'B
   const rejectWorkloadRecommendation = () => {
     setWorkloadRecommendationReviewing(false)
     setWorkloadRecommendationRejected(true)
-    setWorkloadProposalTargets({})
+    setWorkloadProposalBounds({})
     setError('')
   }
 
@@ -472,18 +485,19 @@ export default function ScheduleBlockUsersView({ blockId, onBack, backLabel = 'B
           <div>
             <strong>Workload feasibility recommendation</strong>
             <span>
-              {workloadRecommendation.direction === 'decrease_minimum' ? 'Lower' : 'Raise'} Block Target Hours by at least{' '}
-              {Math.round(workloadRecommendation.required_adjustment_hours)} aggregate hours. Review the suggested whole-hour targets before changing Block Hours.
+              {workloadRecommendation.direction === 'decrease_minimum' ? 'Lower Block Minimum Hours' : 'Raise Block Maximum Hours'} by at least{' '}
+              {Math.round(workloadRecommendation.required_adjustment_hours)} aggregate hours. Target Hours and the opposite bound will remain unchanged.
             </span>
           </div>
           <button
             type="button"
             className="primary-action"
-            disabled={data.read_only || workloadRecommendationStaged}
+            disabled={data.read_only || workloadRecommendationStaged || !workloadRecommendation.can_preview}
             onClick={reviewWorkloadRecommendation}
           >
             {workloadRecommendationStaged ? 'Accepted Values Ready' : 'Review Recommendation'}
           </button>
+          {!workloadRecommendation.can_preview && <small>{workloadRecommendation.reason}</small>}
           {!workloadRecommendationStaged && <button type="button" onClick={rejectWorkloadRecommendation}>Reject</button>}
           {workloadRecommendationStaged && <small>Accepted values are highlighted but not saved. Modify them if needed, then select Save Block Values.</small>}
         </div>
@@ -513,7 +527,7 @@ export default function ScheduleBlockUsersView({ blockId, onBack, backLabel = 'B
         <th></th><th>User / Contract</th><th>Target hrs</th><th>Min hrs</th><th>Max hrs</th><th>Previous hrs</th><th>Target shifts</th><th>Min shifts</th><th>Max shifts</th><th>Previous shifts</th>
       </tr></thead><tbody>{rows.map((row) => <tr key={row.physician_id} className={row.partial_block ? 'partial-row' : ''}>
         <td><input type="checkbox" checked={selected.has(row.physician_id)} onChange={(event) => setSelected((current) => { const next = new Set(current); event.target.checked ? next.add(row.physician_id) : next.delete(row.physician_id); return next })} /></td>
-        <td><strong>{row.name}</strong>{row.partial_block && <button className="partial-badge" onClick={() => void openPartial(row.physician_id)}>Partial{row.excluded ? ' · Excluded' : ''}</button>}<small>{row.contract_name}</small>{row.carry_confirmation_required && <small className="contract-change-note">Partial in {data.planning_source_block?.name || 'the preceding block'} — confirm or adjust full-block hours. <button type="button" onClick={() => confirmCarriedHours(row.physician_id)} disabled={data.read_only}>Confirm hours</button></small>}{row.workload_adjusted && <small className="workload-adjusted-note">Target adjusted from {row.workload_adjustment_base_values?.target_hours ?? '—'} <button type="button" onClick={() => resetWorkloadAdjustment(row.physician_id)} disabled={data.read_only}>Reset</button></small>}{row.parent_contract_changed && <small className="contract-change-note">Parent Contract changed. <button type="button" onClick={() => resetRowToParent(row.physician_id)} disabled={data.read_only}>Reset to Contract</button></small>}{row.normalization_note && <small className="normalization-note">{row.normalization_note}</small>}</td>
+        <td><strong>{row.name}</strong>{row.partial_block && <button className="partial-badge" onClick={() => void openPartial(row.physician_id)}>Partial{row.excluded ? ' · Excluded' : ''}</button>}<small>{row.contract_name}</small>{row.carry_confirmation_required && <small className="contract-change-note">Partial in {data.planning_source_block?.name || 'the preceding block'} — confirm or adjust full-block hours. <button type="button" onClick={() => confirmCarriedHours(row.physician_id)} disabled={data.read_only}>Confirm hours</button></small>}{row.workload_adjusted && <small className="workload-adjusted-note">Workload bound adjusted <button type="button" onClick={() => resetWorkloadAdjustment(row.physician_id)} disabled={data.read_only}>Reset</button></small>}{row.parent_contract_changed && <small className="contract-change-note">Parent Contract changed. <button type="button" onClick={() => resetRowToParent(row.physician_id)} disabled={data.read_only}>Reset to Contract</button></small>}{row.normalization_note && <small className="normalization-note">{row.normalization_note}</small>}</td>
         {(['target_hours','minimum_hours','maximum_hours'] as NumericPlanKey[]).map((key) => <td key={key}><input className={row.apply_workload_adjustment ? 'recommended-value' : ''} disabled={data.read_only} value={row[key] ?? ''} onChange={(event) => updateRow(row.physician_id, key, event.target.value)} /></td>)}
         <td>{formatNumber(row.previous_hours)}</td>
         {(['target_shifts','minimum_shifts','maximum_shifts'] as NumericPlanKey[]).map((key) => <td key={key}><input disabled={data.read_only} value={row[key] ?? ''} onChange={(event) => updateRow(row.physician_id, key, event.target.value)} /></td>)}
@@ -528,14 +542,14 @@ export default function ScheduleBlockUsersView({ blockId, onBack, backLabel = 'B
     </div>}
 
     {workloadRecommendationReviewing && workloadRecommendation && <div className="shift-modal-overlay" onClick={() => setWorkloadRecommendationReviewing(false)}><div className="shift-modal workload-recommendation-modal" onClick={(event) => event.stopPropagation()}>
-      <div className="shift-modal-header"><div><span>Workload feasibility</span><h2>Review Target Hours recommendation</h2><p>Nothing changes until you accept. Modify any proposed whole-hour target as needed.</p></div><button onClick={() => setWorkloadRecommendationReviewing(false)}>×</button></div>
+      <div className="shift-modal-header"><div><span>Workload feasibility</span><h2>Review Block {workloadRecommendation.direction === 'increase_maximum' ? 'Maximum' : 'Minimum'} Hours recommendation</h2><p>Nothing changes until you accept. Modify any proposed whole-hour bound as needed.</p></div><button onClick={() => setWorkloadRecommendationReviewing(false)}>×</button></div>
       <div className="shift-modal-body">
-        <div className="scheduler-table-wrap"><table className="scheduler-table workload-proposal-table"><thead><tr><th>User</th><th>Current target</th><th>Proposed target</th></tr></thead><tbody>
-          {workloadRecommendation.proposals.filter((proposal) => workloadProposalTargets[proposal.physician_id] !== undefined).map((proposal) => <tr key={proposal.physician_id}><td>{proposal.physician}</td><td>{Math.round(proposal.current_target_hours)}</td><td><input value={workloadProposalTargets[proposal.physician_id]} onChange={(event) => setWorkloadProposalTargets((current) => ({ ...current, [proposal.physician_id]: event.target.value }))} /></td></tr>)}
+        <div className="scheduler-table-wrap"><table className="scheduler-table workload-proposal-table"><thead><tr><th>User</th><th>Current {workloadRecommendation.direction === 'increase_maximum' ? 'max' : 'min'}</th><th>Proposed {workloadRecommendation.direction === 'increase_maximum' ? 'max' : 'min'}</th></tr></thead><tbody>
+          {workloadRecommendation.proposals.filter((proposal) => workloadProposalBounds[proposal.physician_id] !== undefined).map((proposal) => <tr key={proposal.physician_id}><td>{proposal.physician}</td><td>{Math.round(workloadRecommendation.direction === 'increase_maximum' ? Number(proposal.current_maximum_hours) : proposal.current_minimum_hours)}</td><td><input value={workloadProposalBounds[proposal.physician_id]} onChange={(event) => setWorkloadProposalBounds((current) => ({ ...current, [proposal.physician_id]: event.target.value }))} /></td></tr>)}
         </tbody></table></div>
-        <small>Accepting preserves each user's current distance from Target to Min and Max. You can still edit the resulting Block Hours before saving.</small>
+        <small>Accepting changes only the {workloadRecommendation.direction === 'increase_maximum' ? 'Maximum' : 'Minimum'} Hours bound. Target Hours and {workloadRecommendation.direction === 'increase_maximum' ? 'Minimum' : 'Maximum'} Hours remain unchanged. You can still edit the values before saving.</small>
       </div>
-      <div className="shift-modal-actions"><button className="danger" onClick={rejectWorkloadRecommendation}>Reject Recommendation</button><span className="action-spacer" /><button onClick={() => setWorkloadRecommendationReviewing(false)}>Cancel Review</button><button className="primary-action" onClick={acceptWorkloadRecommendation}>Accept Proposed Targets</button></div>
+      <div className="shift-modal-actions"><button className="danger" onClick={rejectWorkloadRecommendation}>Reject Recommendation</button><span className="action-spacer" /><button onClick={() => setWorkloadRecommendationReviewing(false)}>Cancel Review</button><button className="primary-action" onClick={acceptWorkloadRecommendation}>Accept Proposed {workloadRecommendation.direction === 'increase_maximum' ? 'Maximums' : 'Minimums'}</button></div>
     </div></div>}
 
     {partial && <div className="shift-modal-overlay" onClick={() => setPartial(null)}><div className="shift-modal shift-modal-wide partial-contract-modal" onClick={(event) => event.stopPropagation()}>

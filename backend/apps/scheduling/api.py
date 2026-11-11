@@ -98,6 +98,7 @@ from .optimizer_revisions import (
     code_release_identifier,
     configured_scoring_revision,
     configured_v2_revision,
+    optimizer_run_score_is_stale,
 )
 from .run_state import (
     assignments_for_viewed_run,
@@ -5000,6 +5001,9 @@ def schedule_block_bulk_requests(request, block_id):
             block.domain_id,
         )
         eligible_template_ids = {template.id for template in eligible_templates}
+        selected_eligible_templates = [
+            template for template in eligible_templates if template.id in shift_template_ids
+        ]
         existing_target_ids = list(
             ScheduleRequest.objects.filter(
                 schedule_block=block,
@@ -5024,7 +5028,9 @@ def schedule_block_bulk_requests(request, block_id):
             ]
             available_template_ids = {template.id for template in available_templates}
             applicable_selected_templates = [
-                template for template in available_templates if template.id in shift_template_ids
+                template
+                for template in selected_eligible_templates
+                if template.id in available_template_ids
             ]
             applicable_template_ids = [template.id for template in applicable_selected_templates]
             payload_error = _validate_request_payload(
@@ -5043,7 +5049,11 @@ def schedule_block_bulk_requests(request, block_id):
                 })
                 continue
 
-            plans[(physician.id, parsed_date)] = applicable_selected_templates
+            # Validate the request against templates that occur on this date,
+            # but retain the recipient's complete eligible Shift Off selection.
+            # The saved request then preserves the scheduler's intended set
+            # across a multi-date bulk operation.
+            plans[(physician.id, parsed_date)] = selected_eligible_templates
 
             if request_scope != ScheduleRequest.RequestScope.USER:
                 continue
@@ -7285,6 +7295,22 @@ def optimizer_run_statistics(request, run_id):
         selected_run=optimizer_run,
     )
 
+    month_columns = []
+    month_cursor = date_type(
+        version.schedule_block.start_date.year,
+        version.schedule_block.start_date.month,
+        1,
+    )
+    while month_cursor <= version.schedule_block.end_date:
+        month_columns.append({
+            'key': month_cursor.strftime('%Y-%m'),
+            'label': month_cursor.strftime('%b %Y'),
+        })
+        if month_cursor.month == 12:
+            month_cursor = date_type(month_cursor.year + 1, 1, 1)
+        else:
+            month_cursor = date_type(month_cursor.year, month_cursor.month + 1, 1)
+
     physician_ids = {assignment.physician_id for assignment in assignments}
     for row in (optimizer_run.optimizer_summary or {}).get('workload_summary', []):
         try:
@@ -7302,6 +7328,7 @@ def optimizer_run_statistics(request, run_id):
             'first_name': physician.user.first_name,
             'last_name': physician.user.last_name,
             'total_hours': Decimal('0'),
+            'monthly_hours': defaultdict(Decimal),
             'total_shifts': 0,
             'weekend_shifts': 0,
             'night_shifts': 0,
@@ -7315,9 +7342,11 @@ def optimizer_run_statistics(request, run_id):
             continue
         instance = assignment.shift_instance
         template = instance.shift_template
-        row['total_hours'] += Decimal(str(
+        assignment_hours = Decimal(str(
             (instance.end_datetime - instance.start_datetime).total_seconds() / 3600
         ))
+        row['total_hours'] += assignment_hours
+        row['monthly_hours'][instance.date.strftime('%Y-%m')] += assignment_hours
         row['total_shifts'] += 1
         if calendar.day_name[instance.date.weekday()] in (template.weekend_days or []):
             row['weekend_shifts'] += 1
@@ -7367,6 +7396,10 @@ def optimizer_run_statistics(request, run_id):
         users.append({
             **row,
             'total_hours': float(row['total_hours']),
+            'monthly_hours': {
+                month['key']: float(row['monthly_hours'][month['key']])
+                for month in month_columns
+            },
             'shift_counts': {
                 str(template_id): count
                 for template_id, count in row['shift_counts'].items()
@@ -7385,6 +7418,7 @@ def optimizer_run_statistics(request, run_id):
             'start_date': version.schedule_block.start_date,
             'end_date': version.schedule_block.end_date,
         },
+        'month_columns': month_columns,
         'shift_columns': shift_columns,
         'users': users,
     })
@@ -9098,9 +9132,9 @@ def schedule_block_enter_preview(request, block_id):
             {'optimizer_run_id': 'Only a completed optimizer run can enter preview.'},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    if preview_run.score_is_stale:
+    if optimizer_run_score_is_stale(preview_run):
         return Response(
-            {'optimizer_run_id': 'This run predates acknowledged Shift Builder changes and cannot be previewed or published. Start a new optimizer run from it first.'},
+            {'optimizer_run_id': 'This run was scored under prior schedule or scoring rules and cannot be previewed or published. Start a new optimizer run from it first.'},
             status=status.HTTP_409_CONFLICT,
         )
 
@@ -9182,9 +9216,9 @@ def schedule_block_publish(request, block_id):
             {'optimizer_run_id': 'Only a completed optimizer run can be published.'},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    if published_run.score_is_stale:
+    if optimizer_run_score_is_stale(published_run):
         return Response(
-            {'optimizer_run_id': 'This run predates acknowledged Shift Builder changes and cannot be published. Start a new optimizer run from it first.'},
+            {'optimizer_run_id': 'This run was scored under prior schedule or scoring rules and cannot be published. Start a new optimizer run from it first.'},
             status=status.HTTP_409_CONFLICT,
         )
     if block.preview_optimizer_run_id != published_run.id:

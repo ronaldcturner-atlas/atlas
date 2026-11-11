@@ -360,6 +360,30 @@ for the experiments below is `score.2026-10-17.1` unless stated otherwise.
   time-to-matched-score improvement, with checkpoint parity and no penalty
   regression, in a bounded pilot before any full run.
 
+### EXP-016: Preserve monthly and weekly workload rules with Block Hours
+
+- **Purpose:** correct the Block Hours composition defect that replaced every
+  workload rule sharing the same units, causing valid `MONTH` and `WEEK`
+  Contract rules to disappear whenever a block-specific range existed.
+- **Rollback:** Git tag
+  `rollback-pre-monthly-workload-fix-20261110-7fc4aad`; prior scoring revision
+  `score.2026-10-17.1`.
+- **Candidate scoring revision:** `score.2026-11-10.1` on the existing accepted
+  optimizer engine.
+- **Production evidence:** completed Lowcountry Run 115 stored a zero workload
+  score while schedules included monthly distributions such as 179/83/176.5
+  hours against a 120-150 monthly Contract range and 50/105/75 hours against a
+  60-70 monthly Contract range. Inspection proved that Block Hours had removed
+  the monthly rules before authoritative scoring.
+- **Correctness evidence:** focused regression coverage proves that Block Hours
+  replaces only the matching `SCHEDULE_BLOCK` hours or shifts rule while
+  preserving `MONTH` and `WEEK` rules, their limits, penalties, and spread
+  settings. Existing block targets and ranges remain unchanged.
+- **Decision:** **Include as a correctness fix.** This restores explicitly
+  configured Contract semantics rather than adding a new optimization
+  preference. Historical Runs retain their original scoring provenance and are
+  not rewritten; new Runs use the corrected scoring revision.
+
 ## Required update rule
 
 Every optimizer experiment must update this ledger before its branch or

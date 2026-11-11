@@ -52,7 +52,7 @@ ATLAS_OPTIMIZER_REVISION = os.environ.get(
     'ATLAS_OPTIMIZER_REVISION', 'v2.stable.2026-10-17',
 ).strip()
 ATLAS_SCORING_REVISION = os.environ.get(
-    'ATLAS_SCORING_REVISION', 'score.2026-10-17.1',
+    'ATLAS_SCORING_REVISION', 'score.2026-11-10.1',
 ).strip()
 # The legacy V1 runner remains available only to internal development and
 # regression tests while V2 still reuses its proven construction primitives.

@@ -25,6 +25,7 @@ from .models import (
     SharedRule, SharedRuleContract,
 )
 from .contract_overrides import override_differences
+from .optimizer_revisions import optimizer_run_score_is_stale
 from .shared_rules import sync_shared_rule_contract_settings
 
 
@@ -512,6 +513,7 @@ class OptimizerRunSerializer(serializers.ModelSerializer):
     is_published = serializers.SerializerMethodField()
     has_pending_manual_changes = serializers.SerializerMethodField()
     scheduler_comment_updated_by_name = serializers.SerializerMethodField()
+    score_is_stale = serializers.SerializerMethodField()
 
     def get_started_at(self, obj):
         try:
@@ -547,6 +549,9 @@ class OptimizerRunSerializer(serializers.ModelSerializer):
         if user is None:
             return None
         return user.get_full_name().strip() or user.email or user.username
+
+    def get_score_is_stale(self, obj):
+        return optimizer_run_score_is_stale(obj)
 
     class Meta:
         model = OptimizerRun
@@ -613,9 +618,13 @@ class OptimizerRunHistorySerializer(serializers.ModelSerializer):
     created_by_name = serializers.SerializerMethodField()
     has_pending_manual_changes = serializers.SerializerMethodField()
     scheduler_comment_updated_by_name = serializers.SerializerMethodField()
+    score_is_stale = serializers.SerializerMethodField()
 
     def get_has_pending_manual_changes(self, obj):
         return bool(obj.manual_edit_snapshot)
+
+    def get_score_is_stale(self, obj):
+        return optimizer_run_score_is_stale(obj)
 
     def get_started_at(self, obj):
         try:

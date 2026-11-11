@@ -438,6 +438,8 @@ select option:checked{
 .request-day-cell-disabled{background:rgba(255,255,255,0.01);border-style:dashed;cursor:not-allowed}
 .request-day-cell-empty{background:transparent;border:0;cursor:default}
 .request-day-header{display:flex;justify-content:space-between;align-items:center;font-size:12px}
+.request-day-counts{font-size:10px;font-weight:600;color:var(--muted);white-space:nowrap}
+.request-day-selected .request-day-counts,.request-day-bulk-pending .request-day-counts,.request-day-multi-selected .request-day-counts{color:rgba(255,255,255,.88)}
 .request-chip-hover{position:relative;min-width:0}
 .request-chip{font-size:10px;border-radius:999px;padding:2px 8px;background:rgba(34,197,94,0.16);color:#bbf7d0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .request-chip-admin{background:rgba(56,189,248,0.16);color:#bae6fd;font-weight:800}
@@ -1793,6 +1795,12 @@ select option {
 .schedule-light-theme .build-calendar-weekdays{color:#64748b}
 .schedule-light-theme .build-day,
 .schedule-light-theme .request-day-cell{border-color:#dbe2ea;background:#fff;color:#172033}
+.schedule-light-theme .request-day-selected .request-day-header,
+.schedule-light-theme .request-day-bulk-pending .request-day-header,
+.schedule-light-theme .request-day-multi-selected .request-day-header{color:#172033}
+.schedule-light-theme .request-day-selected .request-day-counts,
+.schedule-light-theme .request-day-bulk-pending .request-day-counts,
+.schedule-light-theme .request-day-multi-selected .request-day-counts{color:#475569}
 .schedule-light-theme .build-day-disabled,
 .schedule-light-theme .request-day-cell-disabled{background:#f1f5f9;color:#94a3b8}
 .schedule-light-theme .build-day-empty,

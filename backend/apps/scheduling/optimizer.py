@@ -450,6 +450,7 @@ def _with_workload_hour_override(target, override):
 def _with_block_workload_overrides(target, plan):
     rules = list(target.get('rules') or [])
     applied = {}
+    applied_rules = {}
     for units in ('HOURS', 'SHIFTS'):
         override = block_workload_override(plan or {}, units)
         if override is None:
@@ -459,8 +460,17 @@ def _with_block_workload_overrides(target, plan):
             (rule for rule in matching if rule.get('period_type') == 'SCHEDULE_BLOCK'),
             matching[0] if matching else {},
         )
-        rules = [rule for rule in rules if rule.get('units') != units]
-        rules.append({
+        # Block Hours is a block-scoped override. It must replace only the
+        # SCHEDULE_BLOCK rule for these units; MONTH and WEEK contract rules
+        # remain independently authoritative.
+        rules = [
+            rule for rule in rules
+            if not (
+                rule.get('units') == units
+                and rule.get('period_type') == 'SCHEDULE_BLOCK'
+            )
+        ]
+        applied_rule = {
             'period_type': 'SCHEDULE_BLOCK',
             'units': units,
             'min_value': override['minimum'],
@@ -468,11 +478,17 @@ def _with_block_workload_overrides(target, plan):
             'min_penalty_weight': template.get('min_penalty_weight', Decimal('0')),
             'max_penalty_weight': template.get('max_penalty_weight', Decimal('0')),
             'spread_violations': bool(template.get('spread_violations')),
-        })
+        }
+        rules.append(applied_rule)
         applied[units.lower()] = override
+        applied_rules[units] = applied_rule
     if not applied:
         return target
-    primary = next((rule for rule in rules if rule.get('units') == 'HOURS'), rules[0] if rules else {})
+    primary = (
+        applied_rules.get('HOURS')
+        or applied_rules.get('SHIFTS')
+        or rules[0]
+    )
     values = [value for value in (primary.get('min_value'), primary.get('max_value')) if value is not None]
     block_target_hours = _decimal_or_none((plan or {}).get('target_hours'))
     return {

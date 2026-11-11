@@ -53,6 +53,7 @@ from .optimizer import (
     _selected_physician_score_delta,
     _shift_period_report,
     _shift_hours,
+    _version_contract_target,
     _validated_night_report_for_current_assignments,
     _validate_schedule,
     _weekend_volume_report,
@@ -63,7 +64,7 @@ from .optimizer import (
     optimize_schedule_version,
 )
 from .run_state import assignments_for_viewed_run
-from .serializers import ScheduleBlockSerializer
+from .serializers import OptimizerRunSerializer, ScheduleBlockSerializer
 
 
 class SchedulingTests(TestCase):
@@ -677,7 +678,10 @@ class ScheduleBlockApiTests(TestCase):
         self.assertFalse(ScheduleBlock.objects.filter(id=block.id).exists())
 
     def test_active_optimizer_run_statistics_count_designated_weekend_and_night_shifts(self):
-        block = self._create_block(build_status=ScheduleBlock.BuildStatus.BUILD)
+        block = self._create_block(
+            build_status=ScheduleBlock.BuildStatus.BUILD,
+            end_date=date(2026, 8, 31),
+        )
         version = ScheduleVersion.objects.create(
             schedule_block=block,
             domain=self.domain,
@@ -734,11 +738,11 @@ class ScheduleBlockApiTests(TestCase):
         night_instance = ScheduleShiftInstance.objects.create(
             schedule_version=version,
             schedule_block=block,
-            date=date(2026, 7, 6),
+            date=date(2026, 8, 3),
             shift_template=night_template,
             facility=facility,
-            start_datetime=timezone.make_aware(datetime(2026, 7, 6, 21, 0)),
-            end_datetime=timezone.make_aware(datetime(2026, 7, 7, 7, 0)),
+            start_datetime=timezone.make_aware(datetime(2026, 8, 3, 21, 0)),
+            end_datetime=timezone.make_aware(datetime(2026, 8, 4, 7, 0)),
         )
         for instance in (day_instance, night_instance):
             ScheduleShiftAssignment.objects.create(
@@ -752,11 +756,16 @@ class ScheduleBlockApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         data = response.json()
+        self.assertEqual(data['month_columns'], [
+            {'key': '2026-07', 'label': 'Jul 2026'},
+            {'key': '2026-08', 'label': 'Aug 2026'},
+        ])
         self.assertEqual([column['id'] for column in data['shift_columns']], [day_template.id, night_template.id])
         self.assertEqual(len(data['users']), 1)
         user_stats = data['users'][0]
         self.assertEqual(user_stats['display_name'], 'Alice Zimmer')
         self.assertEqual(user_stats['total_hours'], 18.0)
+        self.assertEqual(user_stats['monthly_hours'], {'2026-07': 8.0, '2026-08': 10.0})
         self.assertEqual(user_stats['total_shifts'], 2)
         self.assertEqual(user_stats['weekend_shifts'], 1)
         self.assertEqual(user_stats['night_shifts'], 1)
@@ -799,6 +808,36 @@ class ScheduleBlockApiTests(TestCase):
         self.assertEqual(block.build_status, ScheduleBlock.BuildStatus.PREVIEW)
         self.assertEqual(block.preview_optimizer_run_id, run.id)
         self.assertEqual(response.json()['preview_run_number'], 3)
+
+    @override_settings(ATLAS_SCORING_REVISION='score.current')
+    def test_enter_preview_rejects_run_from_prior_scoring_revision(self):
+        block = self._create_block(build_status=ScheduleBlock.BuildStatus.BUILD)
+        version = ScheduleVersion.objects.create(
+            schedule_block=block,
+            domain=self.domain,
+            version_number=1,
+            name='Prior Scoring Version',
+        )
+        run = OptimizerRun.objects.create(
+            schedule_version=version,
+            run_number=3,
+            status=OptimizerRun.Status.COMPLETED,
+            final_score=Decimal('25'),
+            scoring_revision='score.prior',
+        )
+
+        response = self.client.post(
+            f'/api/schedule-blocks/{block.id}/enter-preview/',
+            data={'optimizer_run_id': run.id},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('prior schedule or scoring rules', response.json()['optimizer_run_id'])
+        block.refresh_from_db()
+        self.assertEqual(block.build_status, ScheduleBlock.BuildStatus.BUILD)
+        self.assertIsNone(block.preview_optimizer_run_id)
+        self.assertTrue(OptimizerRunSerializer(run).data['score_is_stale'])
 
     def test_enter_preview_requires_an_explicit_completed_run(self):
         block = self._create_block(build_status=ScheduleBlock.BuildStatus.BUILD)
@@ -3228,6 +3267,73 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             required_staffing=1,
         )
 
+    def test_block_hours_preserves_monthly_and_weekly_contract_workload_rules(self):
+        version = self._create_build_version(date(2027, 2, 1), date(2027, 4, 30))
+        physician = self._create_assignment_physician(
+            'period-workload@example.com', 'Period Workload', [self.facility],
+        )
+        assignment = ContractUserAssignment.objects.select_related('contract').get(
+            domain=self.domain,
+            physician=physician,
+        )
+        assignment.contract.workload_settings = {'period_rules': [
+            {
+                'period_type': 'MONTH', 'units': 'HOURS',
+                'min_value': '120', 'max_value': '140',
+                'min_penalty_weight': '10000', 'max_penalty_weight': '10000',
+                'spread_violations': True,
+            },
+            {
+                'period_type': 'WEEK', 'units': 'SHIFTS',
+                'min_value': '2', 'max_value': '5',
+                'min_penalty_weight': '5000', 'max_penalty_weight': '5000',
+            },
+            {
+                'period_type': 'SCHEDULE_BLOCK', 'units': 'HOURS',
+                'min_value': '360', 'max_value': '420',
+                'min_penalty_weight': '10000', 'max_penalty_weight': '10000',
+            },
+            {
+                'period_type': 'SCHEDULE_BLOCK', 'units': 'SHIFTS',
+                'min_value': '36', 'max_value': '45',
+                'min_penalty_weight': '5000', 'max_penalty_weight': '5000',
+            },
+        ]}
+        assignment.contract.save(update_fields=['workload_settings', 'updated_at'])
+        self.block.user_planning_settings = {
+            str(physician.id): {
+                'target_hours': '405',
+                'minimum_hours': '385',
+                'maximum_hours': '425',
+                'target_shifts': '42',
+                'minimum_shifts': '40',
+                'maximum_shifts': '44',
+            },
+        }
+        self.block.save(update_fields=['user_planning_settings', 'updated_at'])
+
+        target = _version_contract_target(
+            version,
+            physician.id,
+            assignment.contract,
+            Decimal('0'),
+            Decimal('0'),
+        )
+
+        rules = {
+            (rule['period_type'], rule['units']): rule
+            for rule in target['rules']
+        }
+        self.assertEqual(rules['MONTH', 'HOURS']['min_value'], Decimal('120'))
+        self.assertEqual(rules['MONTH', 'HOURS']['max_value'], Decimal('140'))
+        self.assertEqual(rules['WEEK', 'SHIFTS']['min_value'], Decimal('2'))
+        self.assertEqual(rules['WEEK', 'SHIFTS']['max_value'], Decimal('5'))
+        self.assertEqual(rules['SCHEDULE_BLOCK', 'HOURS']['min_value'], Decimal('385'))
+        self.assertEqual(rules['SCHEDULE_BLOCK', 'HOURS']['max_value'], Decimal('425'))
+        self.assertEqual(rules['SCHEDULE_BLOCK', 'SHIFTS']['min_value'], Decimal('40'))
+        self.assertEqual(rules['SCHEDULE_BLOCK', 'SHIFTS']['max_value'], Decimal('44'))
+        self.assertEqual(target['target'], Decimal('405'))
+
     def test_block_hours_identifies_manual_assignment_only_contracts(self):
         optimizer_physician = self._create_assignment_physician(
             'optimizer-managed@example.com', 'Optimizer Managed', [self.facility],
@@ -3817,6 +3923,43 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(affected['maximum_staffable'], 0)
         self.assertEqual(affected['shortage'], 2)
         self.assertEqual(affected['physicians_requested_off'], 2)
+
+    def test_request_off_feasibility_ignores_medium_and_low_requests(self):
+        physicians = [
+            self._create_assignment_physician(
+                f'lower-priority-off-{index}@example.com',
+                f'Lower Priority Off Physician {index}',
+                facilities=[self.facility],
+            )
+            for index in range(2)
+        ]
+        generated = self.client.post(
+            f'/api/schedule-blocks/{self.block.id}/build/generate/',
+            data={'domain_id': self.domain.id}, format='json',
+        )
+        version_id = generated.json()['schedule_version']['id']
+        for physician, weight in zip(
+            physicians,
+            [ScheduleRequest.Weight.MEDIUM, ScheduleRequest.Weight.LOW],
+        ):
+            ScheduleRequest.objects.create(
+                schedule_block=self.block,
+                physician=physician,
+                date=self.block.start_date,
+                request_scope=ScheduleRequest.RequestScope.USER,
+                request_type=ScheduleRequest.RequestType.DAY_OFF,
+                weight=weight,
+            )
+
+        response = self.client.get(
+            f'/api/schedule-blocks/{self.block.id}/build/?version_id={version_id}',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        feasibility = response.json()['workload_feasibility']['request_off_feasibility']
+        self.assertEqual(feasibility['status'], 'feasible')
+        self.assertEqual(feasibility['affected_dates'], [])
+        self.assertIn('Fixed and High', feasibility['scope_note'])
 
     def test_weekend_feasibility_uses_designated_days_and_configured_weights(self):
         physician = self._create_assignment_physician(
@@ -5983,6 +6126,49 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             'apps.scheduling.management.commands.run_optimizer_worker.'
             'optimize_schedule_version',
             side_effect=complete_after_deadline,
+        ):
+            Command()._run_control(control.pk)
+
+        self.assertEqual(deadline_observed, [True])
+        self.assertFalse(OptimizerControl.objects.filter(pk=control.pk).exists())
+
+    def test_background_worker_deadline_uses_wall_clock_after_host_sleep(self):
+        from apps.scheduling.management.commands.run_optimizer_worker import Command
+
+        self.client.post(
+            f'/api/schedule-blocks/{self.block.id}/build/generate/',
+            data={'domain_id': self.domain.id}, format='json',
+        )
+        version = ScheduleVersion.objects.get(schedule_block=self.block)
+        response = self.client.post(
+            f'/api/schedule-versions/{version.id}/run-optimizer/',
+            data={'background': True, 'seed': 4326}, format='json',
+        )
+        run = OptimizerRun.objects.get(id=response.json()['id'])
+        run.run_kind = 'OPTIMIZER'
+        run.max_runtime_seconds = 60
+        run.save(update_fields=['run_kind', 'max_runtime_seconds'])
+        control = OptimizerControl.objects.get(optimizer_run=run)
+        control.started_at = timezone.now()
+        control.save(update_fields=['started_at'])
+        deadline_observed = []
+
+        def complete_after_host_sleep(_version, **kwargs):
+            with patch(
+                'apps.scheduling.management.commands.run_optimizer_worker.'
+                'timezone.now',
+                return_value=control.started_at + timedelta(seconds=61),
+            ):
+                deadline_observed.append(kwargs['stop_requested']())
+            queued_run = kwargs['optimizer_run']
+            queued_run.status = OptimizerRun.Status.COMPLETED
+            queued_run.final_score = 0
+            queued_run.save(update_fields=['status', 'final_score'])
+
+        with patch(
+            'apps.scheduling.management.commands.run_optimizer_worker.'
+            'optimize_schedule_version',
+            side_effect=complete_after_host_sleep,
         ):
             Command()._run_control(control.pk)
 

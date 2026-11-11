@@ -69,7 +69,7 @@ describe('Contract user overrides', () => {
     expect(stylesSource).toContain('.user-override-value-pair{display:grid;grid-template-columns:calc(6ch + 22px) calc(6ch + 22px)')
     expect(stylesSource).toContain('.contract-priority-grid{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap}')
     expect(contractsSource).toContain('<span>Maximum</span>')
-    expect(contractsSource).toContain('<span>Penalty</span>')
+    expect(contractsSource).toContain("<span>Penalty{formState.request_penalty_shared_fields.includes('weight_low') ? ' · Shared' : ''}</span>")
     expect(contractsSource).not.toContain('value={formState.request_settings.weight_weekend}')
     expect(contractsSource).toContain('Weekend has no separate penalty.')
     expect(contractsSource).toContain('<small>Admin only</small>')
