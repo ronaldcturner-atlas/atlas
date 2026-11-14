@@ -1165,7 +1165,11 @@ class ContractSerializer(serializers.ModelSerializer):
             ).first()
             if policy is not None:
                 settings = dict(attrs['request_settings'] or {})
-                for field in self.instance.request_penalty_shared_fields:
+                shared_fields = attrs.get(
+                    'request_penalty_shared_fields',
+                    self.instance.request_penalty_shared_fields,
+                )
+                for field in shared_fields:
                     if field in ('weight_fixed', 'weight_high', 'weight_medium', 'weight_low'):
                         value = getattr(policy, field)
                         settings[field] = '' if value is None else str(value)

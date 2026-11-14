@@ -17,6 +17,7 @@ type SharedRule = {
   setup_required?: boolean
 }
 type SettingDraft = { contract_id: number; enabled: boolean; min_value: string; max_value: string; min_penalty_weight: string; max_penalty_weight: string; max_same_shifts_in_row: string; max_same_shifts_in_row_penalty_weight: string; spread_violations: boolean }
+type BulkSettingField = 'min_value' | 'max_value' | 'min_penalty_weight' | 'max_penalty_weight'
 type FormState = {
   name: string; active: boolean; contract_settings: SettingDraft[]; shift_template_ids: number[]
   period_type: 'WEEK' | 'MONTH' | 'SCHEDULE_BLOCK'; units: 'HOURS' | 'SHIFTS'; spread_violations: boolean
@@ -33,7 +34,7 @@ async function apiError(response: Response) {
   } catch { return '' }
 }
 
-export default function SharedRulesView({ onShowContracts, onShowRequestPenalties, onShowUserOverrides }: { onShowContracts: () => void; onShowRequestPenalties: () => void; onShowUserOverrides: () => void }) {
+export default function SharedRulesView({ onShowContracts, onShowSharedRules, onShowUserOverrides }: { onShowContracts: () => void; onShowSharedRules: () => void; onShowUserOverrides: () => void }) {
   const [rules, setRules] = useState<SharedRule[]>([])
   const [contracts, setContracts] = useState<Contract[]>([])
   const [domainRows, setDomainRows] = useState<Domain[]>([])
@@ -49,6 +50,7 @@ export default function SharedRulesView({ onShowContracts, onShowRequestPenaltie
   const [editingRule, setEditingRule] = useState<SharedRule | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
   const [form, setForm] = useState<FormState>(emptyForm)
+  const [bulkSelectedContractIds, setBulkSelectedContractIds] = useState<number[]>([])
   const [copySource, setCopySource] = useState<SharedRule | null>(null)
   const [copyRegionId, setCopyRegionId] = useState('')
   const [copyDomainId, setCopyDomainId] = useState('')
@@ -109,20 +111,46 @@ export default function SharedRulesView({ onShowContracts, onShowRequestPenaltie
   useEffect(() => writeSessionSelection('atlas.contracts.region', regionFilter), [regionFilter])
   useEffect(() => writeSessionSelection('atlas.contracts.domain', domainFilter), [domainFilter])
 
-  const toggleContract = (contract: Contract) => setForm((current) => {
-    if (editingRule && contract.domain !== editingRule.domain) return current
-    const exists = current.contract_settings.some((row) => row.contract_id === contract.id)
-    if (exists) return { ...current, contract_settings: current.contract_settings.filter((row) => row.contract_id !== contract.id), shift_template_ids: [] }
-    const currentDomain = contracts.find((row) => row.id === current.contract_settings[0]?.contract_id)?.domain
-    if (currentDomain && currentDomain !== contract.domain) return current
-    return { ...current, contract_settings: [...current.contract_settings, { contract_id: contract.id, enabled: true, min_value: '', max_value: '', min_penalty_weight: '', max_penalty_weight: '', max_same_shifts_in_row: '', max_same_shifts_in_row_penalty_weight: '', spread_violations: current.spread_violations }], shift_template_ids: [] }
-  })
+  const toggleContract = (contract: Contract) => {
+    if (editingRule && contract.domain !== editingRule.domain) return
+    const exists = form.contract_settings.some((row) => row.contract_id === contract.id)
+    if (exists) {
+      setBulkSelectedContractIds((selected) => selected.filter((id) => id !== contract.id))
+      setForm({ ...form, contract_settings: form.contract_settings.filter((row) => row.contract_id !== contract.id), shift_template_ids: [] })
+      return
+    }
+    const currentDomain = contracts.find((row) => row.id === form.contract_settings[0]?.contract_id)?.domain
+    if (currentDomain && currentDomain !== contract.domain) return
+    setBulkSelectedContractIds((selected) => selected.includes(contract.id) ? selected : [...selected, contract.id])
+    setForm({ ...form, contract_settings: [...form.contract_settings, { contract_id: contract.id, enabled: true, min_value: '', max_value: '', min_penalty_weight: '', max_penalty_weight: '', max_same_shifts_in_row: '', max_same_shifts_in_row_penalty_weight: '', spread_violations: form.spread_violations }], shift_template_ids: [] })
+  }
   const updateSetting = (contractId: number, values: Partial<SettingDraft>) => setForm((current) => ({ ...current, contract_settings: current.contract_settings.map((row) => row.contract_id === contractId ? { ...row, ...values } : row) }))
-  const openCreate = () => { setEditingId(null); setEditingRule(null); setForm(emptyForm()); setError(null); setNotice(null); setModalOpen(true) }
+  const adjustSelectedSettings = (field: BulkSettingField, delta: number) => {
+    if (!bulkSelectedContractIds.length) return
+    setError(null)
+    const selectedIds = new Set(bulkSelectedContractIds)
+    const invalidRange = form.contract_settings.some((setting) => {
+      if (!selectedIds.has(setting.contract_id) || setting[field] === '') return false
+      const nextValue = Math.max(0, Number(setting[field]) + delta)
+      const minimum = field === 'min_value' ? nextValue : setting.min_value === '' ? null : Number(setting.min_value)
+      const maximum = field === 'max_value' ? nextValue : setting.max_value === '' ? null : Number(setting.max_value)
+      return minimum !== null && maximum !== null && minimum > maximum
+    })
+    if (invalidRange) {
+      setError('The selected Contracts cannot be changed because Minimum may not exceed Maximum.')
+      return
+    }
+    setForm({ ...form, contract_settings: form.contract_settings.map((setting) => {
+      if (!selectedIds.has(setting.contract_id) || setting[field] === '') return setting
+      return { ...setting, [field]: String(Math.max(0, Number(setting[field]) + delta)) }
+    }) })
+  }
+  const openCreate = () => { setEditingId(null); setEditingRule(null); setForm(emptyForm()); setBulkSelectedContractIds([]); setError(null); setNotice(null); setModalOpen(true) }
   const openEdit = (rule: SharedRule) => {
     setEditingId(rule.id)
     setEditingRule(rule)
     setForm({ name: rule.name, active: rule.active, period_type: rule.period_type, units: rule.units, shift_template_ids: rule.shift_templates.map((template) => template.id), spread_violations: rule.contracts.every((contract) => contract.spread_violations), contract_settings: rule.contracts.map((contract) => ({ contract_id: contract.id, enabled: contract.enabled, min_value: contract.min_value, max_value: contract.max_value, min_penalty_weight: contract.min_penalty_weight, max_penalty_weight: contract.max_penalty_weight, max_same_shifts_in_row: contract.max_same_shifts_in_row || '', max_same_shifts_in_row_penalty_weight: contract.max_same_shifts_in_row_penalty_weight || '', spread_violations: contract.spread_violations })) })
+    setBulkSelectedContractIds(rule.contracts.map((contract) => contract.id))
     setError(null); setNotice(null); setModalOpen(true)
   }
   const copyRule = async () => {
@@ -182,12 +210,12 @@ export default function SharedRulesView({ onShowContracts, onShowRequestPenaltie
   }
 
   return <div className="facilities-view-card">
-    <div className="contract-page-tabs" role="tablist"><button type="button" onClick={onShowContracts}>Contracts</button><button type="button" className="active" aria-selected="true">Shared Rules</button><button type="button" onClick={onShowRequestPenalties}>Request Penalties</button><button type="button" onClick={onShowUserOverrides}>User Overrides</button></div>
-    <div className="facilities-header contracts-header"><div><h2>Shared Rules</h2><p className="section-help">Custom rules used across multiple contracts.</p></div><div className="contracts-toolbar">
+    <div className="contract-page-tabs" role="tablist"><button type="button" onClick={onShowContracts}>Contracts</button><button type="button" onClick={onShowSharedRules}>Shared Rules</button><button type="button" className="active" aria-selected="true">Custom Shared Rules</button><button type="button" onClick={onShowUserOverrides}>User Overrides</button></div>
+    <div className="facilities-header contracts-header"><div><h2>Custom Shared Rules</h2><p className="section-help">Named shift rules used across multiple contracts.</p></div><div className="contracts-toolbar">
       <div className="shared-rule-status-filter" role="radiogroup" aria-label="Shared Rule status"><label><input type="radio" checked={view === 'active'} onChange={() => setView('active')} /> Active</label><label><input type="radio" checked={view === 'inactive'} onChange={() => setView('inactive')} /> Inactive</label></div>
       {regions.length > 1 ? <label className="facility-field contracts-domain-filter"><span>Region</span><select value={regionFilter} onChange={(event) => { setRegionFilter(event.target.value); setDomainFilter('') }}>{regions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label> : <div className="context-static-field contracts-domain-filter"><span>Region</span><strong>{regions[0]?.[1] ?? '—'}</strong></div>}
       {domains.length > 1 ? <label className="facility-field contracts-domain-filter"><span>Domain</span><select value={domainFilter} onChange={(event) => setDomainFilter(event.target.value)}><option value="">All domains</option>{domains.map(([id, row]) => <option key={id} value={id}>{row.name}</option>)}</select></label> : <div className="context-static-field contracts-domain-filter"><span>Domain</span><strong>{domains[0]?.[1].name ?? '—'}</strong></div>}
-      <button type="button" className="primary-action" onClick={openCreate}>Add Shared Rule</button>
+      <button type="button" className="primary-action" onClick={openCreate}>Add Custom Shared Rule</button>
     </div></div>
     {error && <div className="facilities-error">{error}</div>}{notice && <div className="contract-saved-banner">{notice}</div>}
     {loading ? <div className="scheduler-loading">Loading Shared Rules...</div> : <div className="scheduler-table-wrap"><table className="scheduler-table"><thead><tr><th>Rule</th>{regions.length > 1 && <th>Region</th>}<th>Domain</th><th>Period</th><th>Contracts using rule</th><th>Actions</th></tr></thead><tbody>{rules.map((rule) => <tr key={rule.id}>
@@ -218,9 +246,10 @@ export default function SharedRulesView({ onShowContracts, onShowRequestPenaltie
         <p className="section-help">Spread violations can be set independently for each participating contract below.</p>
       </div><div className="shared-rule-template-grid">{availableTemplates.map((template) => <label key={template.id}><input type="checkbox" checked={form.shift_template_ids.includes(template.id)} onChange={(event) => setForm((current) => ({ ...current, shift_template_ids: event.target.checked ? [...current.shift_template_ids, template.id] : current.shift_template_ids.filter((id) => id !== template.id) }))} /><span><strong>{template.name}</strong><small>{template.facility_name}</small></span></label>)}</div>
       {form.shift_template_ids.length > 0 && <div className="shared-rule-compatibility">{compatibility.map((row) => <div key={row.contract.id} className={row.eligibleCount ? (row.eligibleCount === row.totalCount ? 'compatible' : 'partial') : 'incompatible'}><strong>{row.contract.name}</strong><span>{row.eligibleCount === 0 ? 'Incompatible' : row.eligibleCount === row.totalCount ? 'Compatible' : `Compatible with ${row.eligibleCount} of ${row.totalCount} shifts`}</span></div>)}</div>}</section>
-      {selectedContracts.length >= 1 && <section className="shared-rule-step"><h3>3. Contract limits</h3><div className="shared-rule-limit-list">{form.contract_settings.map((setting) => {
+      {selectedContracts.length >= 1 && <section className="shared-rule-step"><div className="shared-rule-limit-heading"><h3>3. Contract limits</h3><div className="shared-rule-selection-actions"><button type="button" onClick={() => setBulkSelectedContractIds(form.contract_settings.map((setting) => setting.contract_id))}>Select All</button><button type="button" onClick={() => setBulkSelectedContractIds([])}>Deselect All</button></div></div><div className="shared-rule-bulk-controls" aria-label="Adjust selected Contract limits"><div><span>Minimum</span><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('min_value', -1)} aria-label="Decrease selected minimums by 1">−1</button><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('min_value', 1)} aria-label="Increase selected minimums by 1">+1</button></div><div><span>Maximum</span><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('max_value', -1)} aria-label="Decrease selected maximums by 1">−1</button><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('max_value', 1)} aria-label="Increase selected maximums by 1">+1</button></div><div><span>Minimum penalty</span><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('min_penalty_weight', -1000)} aria-label="Decrease selected minimum penalties by 1,000">−1,000</button><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('min_penalty_weight', 1000)} aria-label="Increase selected minimum penalties by 1,000">+1,000</button></div><div><span>Maximum penalty</span><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('max_penalty_weight', -1000)} aria-label="Decrease selected maximum penalties by 1,000">−1,000</button><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('max_penalty_weight', 1000)} aria-label="Increase selected maximum penalties by 1,000">+1,000</button></div></div><div className="shared-rule-limit-list">{form.contract_settings.map((setting) => {
         const contract = contracts.find((row) => row.id === setting.contract_id)
-        return <div key={setting.contract_id} className="shared-rule-limit-card"><strong>{contract?.name}</strong><div className="shared-rule-contract-limits"><div className="contract-value-penalty-columns"><div className="contract-minmax-stack"><label className="facility-field"><span>Minimum</span><input type="number" min="0" step="1" value={setting.min_value} onChange={(event) => updateSetting(setting.contract_id, { min_value: event.target.value })} /></label><label className="facility-field"><span>Maximum</span><input type="number" min="0" step="1" value={setting.max_value} onChange={(event) => updateSetting(setting.contract_id, { max_value: event.target.value })} /></label></div><div className="contract-minmax-stack"><label className="facility-field"><span>Minimum penalty</span><input type="number" min="0" step="1" value={setting.min_penalty_weight} onChange={(event) => updateSetting(setting.contract_id, { min_penalty_weight: event.target.value })} /></label><label className="facility-field"><span>Maximum penalty</span><input type="number" min="0" step="1" value={setting.max_penalty_weight} onChange={(event) => updateSetting(setting.contract_id, { max_penalty_weight: event.target.value })} /></label></div></div><div className="shared-rule-optional-streak"><div className="shared-rule-optional-heading"><strong>Same shifts in a row</strong><span>Optional</span></div><div className="contract-value-penalty-row"><label className="facility-field"><span>Maximum</span><input type="number" min="1" step="1" value={setting.max_same_shifts_in_row} onChange={(event) => updateSetting(setting.contract_id, { max_same_shifts_in_row: event.target.value })} /></label><label className="facility-field"><span>Maximum penalty</span><input type="number" min="0" step="1" value={setting.max_same_shifts_in_row_penalty_weight} onChange={(event) => updateSetting(setting.contract_id, { max_same_shifts_in_row_penalty_weight: event.target.value })} /></label></div></div><label className="inline-checkbox-field"><span>Spread violations</span><input type="checkbox" checked={setting.spread_violations} onChange={(event) => updateSetting(setting.contract_id, { spread_violations: event.target.checked })} /></label></div></div>
+        const bulkSelected = bulkSelectedContractIds.includes(setting.contract_id)
+        return <div key={setting.contract_id} className={`shared-rule-limit-card${bulkSelected ? ' bulk-selected' : ''}`}><label className="shared-rule-limit-contract-select"><input type="checkbox" checked={bulkSelected} onChange={(event) => setBulkSelectedContractIds((selected) => event.target.checked ? [...selected, setting.contract_id] : selected.filter((id) => id !== setting.contract_id))} /><strong>{contract?.name}</strong></label><div className="shared-rule-contract-limits"><div className="contract-value-penalty-columns"><div className="contract-minmax-stack"><label className="facility-field"><span>Minimum</span><input type="number" min="0" step="1" value={setting.min_value} onChange={(event) => updateSetting(setting.contract_id, { min_value: event.target.value })} /></label><label className="facility-field"><span>Maximum</span><input type="number" min="0" step="1" value={setting.max_value} onChange={(event) => updateSetting(setting.contract_id, { max_value: event.target.value })} /></label></div><div className="contract-minmax-stack"><label className="facility-field"><span>Minimum penalty</span><input type="number" min="0" step="1" value={setting.min_penalty_weight} onChange={(event) => updateSetting(setting.contract_id, { min_penalty_weight: event.target.value })} /></label><label className="facility-field"><span>Maximum penalty</span><input type="number" min="0" step="1" value={setting.max_penalty_weight} onChange={(event) => updateSetting(setting.contract_id, { max_penalty_weight: event.target.value })} /></label></div></div><div className="shared-rule-optional-streak"><div className="shared-rule-optional-heading"><strong>Same shifts in a row</strong><span>Optional</span></div><div className="contract-value-penalty-row"><label className="facility-field"><span>Maximum</span><input type="number" min="1" step="1" value={setting.max_same_shifts_in_row} onChange={(event) => updateSetting(setting.contract_id, { max_same_shifts_in_row: event.target.value })} /></label><label className="facility-field"><span>Maximum penalty</span><input type="number" min="0" step="1" value={setting.max_same_shifts_in_row_penalty_weight} onChange={(event) => updateSetting(setting.contract_id, { max_same_shifts_in_row_penalty_weight: event.target.value })} /></label></div></div><label className="inline-checkbox-field"><span>Spread violations</span><input type="checkbox" checked={setting.spread_violations} onChange={(event) => updateSetting(setting.contract_id, { spread_violations: event.target.checked })} /></label></div></div>
       })}</div></section>}
       <div className="shift-modal-actions"><button type="button" onClick={() => setModalOpen(false)}>Cancel</button><button type="button" className="primary-action" disabled={saving} onClick={save}>{saving ? 'Saving...' : 'Save Shared Rule'}</button></div>
     </div></div>}

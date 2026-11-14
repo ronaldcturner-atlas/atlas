@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import SharedRulesView from './SharedRulesView'
+import BaselineSharedRulesView from './BaselineSharedRulesView'
 import UserOverridesView, { UserOverrideModal } from './UserOverridesView'
-import RequestPenaltiesView from './RequestPenaltiesView'
 import { readSessionString, writeSessionSelection } from '../utils/sessionSelection'
 import { API_BASE } from '../api'
 
@@ -672,7 +672,7 @@ function isActiveValue(value: unknown) {
 }
 
 export default function ContractsView() {
-  const [pageTab, setPageTab] = useState<'contracts' | 'shared_rules' | 'request_penalties' | 'user_overrides'>('contracts')
+  const [pageTab, setPageTab] = useState<'contracts' | 'shared_rules' | 'custom_shared_rules' | 'user_overrides'>('contracts')
   const [contracts, setContracts] = useState<ContractRecord[]>([])
   const [domains, setDomains] = useState<Domain[]>([])
   const [facilities, setFacilities] = useState<Facility[]>([])
@@ -1061,20 +1061,20 @@ export default function ContractsView() {
   }
 
   if (pageTab === 'shared_rules') {
+    return <BaselineSharedRulesView onShowContracts={() => setPageTab('contracts')} onShowCustomSharedRules={() => setPageTab('custom_shared_rules')} onShowUserOverrides={() => setPageTab('user_overrides')} />
+  }
+
+  if (pageTab === 'custom_shared_rules') {
     return <SharedRulesView onShowContracts={() => {
       setPageTab('contracts')
       loadContracts(showInactive, regionFilter, domainFilter).catch((loadError) => {
         setError(loadError instanceof Error ? loadError.message : 'Unable to refresh contracts.')
       })
-    }} onShowRequestPenalties={() => setPageTab('request_penalties')} onShowUserOverrides={() => setPageTab('user_overrides')} />
-  }
-
-  if (pageTab === 'request_penalties') {
-    return <RequestPenaltiesView onShowContracts={() => setPageTab('contracts')} onShowSharedRules={() => setPageTab('shared_rules')} onShowUserOverrides={() => setPageTab('user_overrides')} />
+    }} onShowSharedRules={() => setPageTab('shared_rules')} onShowUserOverrides={() => setPageTab('user_overrides')} />
   }
 
   if (pageTab === 'user_overrides') {
-    return <UserOverridesView onShowContracts={() => setPageTab('contracts')} onShowSharedRules={() => setPageTab('shared_rules')} onShowRequestPenalties={() => setPageTab('request_penalties')} />
+    return <UserOverridesView onShowContracts={() => setPageTab('contracts')} onShowSharedRules={() => setPageTab('shared_rules')} onShowCustomSharedRules={() => setPageTab('custom_shared_rules')} />
   }
 
   return (
@@ -1082,7 +1082,7 @@ export default function ContractsView() {
       <div className="contract-page-tabs" role="tablist">
         <button type="button" className="active" aria-selected="true">Contracts</button>
         <button type="button" onClick={() => setPageTab('shared_rules')}>Shared Rules</button>
-        <button type="button" onClick={() => setPageTab('request_penalties')}>Request Penalties</button>
+        <button type="button" onClick={() => setPageTab('custom_shared_rules')}>Custom Shared Rules</button>
         <button type="button" onClick={() => setPageTab('user_overrides')}>User Overrides</button>
       </div>
       <div className="facilities-header contracts-header">
@@ -1459,7 +1459,7 @@ export default function ContractsView() {
               {activeTab === 'shifts' && (
                 <div className="contract-section-stack">
                   <h3>Shift Rules</h3>
-                  <div className="request-existing-note">Rules shared across contracts are managed from the Shared Rules tab.</div>
+                  <div className="request-existing-note contract-shift-rule-guidance"><strong>Before adding a Contract-specific rule:</strong> If this rule may be used by more than one Contract, consider creating it under Custom Shared Rules instead.</div>
                   {!!formState.shared_rules.length && (
                     <div className="contract-section-stack">
                       <h4>Shared Rules used by this contract</h4>

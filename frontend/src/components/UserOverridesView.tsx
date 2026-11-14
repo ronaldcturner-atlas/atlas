@@ -339,11 +339,11 @@ export function UserOverrideModal({
 export default function UserOverridesView({
   onShowContracts,
   onShowSharedRules,
-  onShowRequestPenalties,
+  onShowCustomSharedRules,
 }: {
   onShowContracts: () => void
   onShowSharedRules: () => void
-  onShowRequestPenalties: () => void
+  onShowCustomSharedRules: () => void
 }) {
   const [rows, setRows] = useState<OverrideRow[]>([])
   const [domains, setDomains] = useState<Domain[]>([])
@@ -385,7 +385,7 @@ export default function UserOverridesView({
     <div className="contract-page-tabs" role="tablist">
       <button type="button" onClick={onShowContracts}>Contracts</button>
       <button type="button" onClick={onShowSharedRules}>Shared Rules</button>
-      <button type="button" onClick={onShowRequestPenalties}>Request Penalties</button>
+      <button type="button" onClick={onShowCustomSharedRules}>Custom Shared Rules</button>
       <button type="button" className="active" aria-selected="true">User Overrides</button>
     </div>
     <div className="facilities-header contracts-header">

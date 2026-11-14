@@ -10714,6 +10714,72 @@ def contract_detail(request, contract_id):
     return Response(ContractSerializer(contract).data)
 
 
+@api_view(['PATCH'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def contract_baseline_rules(request):
+    """Atomically update baseline rule families for multiple Contracts."""
+    domain = get_object_or_404(Domain, id=request.data.get('domain'))
+    if not _can_manage_build_workspace(request.user, domain):
+        return _build_workspace_forbidden_response()
+
+    rows = request.data.get('contracts')
+    if not isinstance(rows, list) or not rows:
+        return Response(
+            {'detail': 'Select at least one Contract to update.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    allowed_fields = {
+        'facility_ids', 'workload_settings', 'shift_settings',
+        'night_settings', 'weekend_settings', 'request_settings',
+        'request_penalty_shared_fields',
+    }
+    row_ids = [row.get('id') for row in rows if isinstance(row, dict)]
+    if len(row_ids) != len(rows) or len(set(row_ids)) != len(row_ids):
+        return Response(
+            {'detail': 'Each Contract must be listed once.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    with transaction.atomic():
+        contracts = {
+            contract.id: contract
+            for contract in Contract.objects.select_for_update().filter(
+                id__in=row_ids, domain=domain,
+            )
+        }
+        if len(contracts) != len(rows):
+            return Response(
+                {'detail': 'Every Contract must belong to the selected Domain.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        serializers = []
+        for row in rows:
+            payload = {key: value for key, value in row.items() if key in allowed_fields}
+            if 'facility_ids' in payload and not payload['facility_ids']:
+                return Response(
+                    {'detail': 'Every Contract must remain eligible for at least one Facility.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            serializer = ContractSerializer(
+                contracts[row['id']], data=payload, partial=True,
+            )
+            serializer.is_valid(raise_exception=True)
+            serializers.append(serializer)
+        saved = [serializer.save() for serializer in serializers]
+        _mark_contract_domain_scores_stale(saved[0])
+
+    refreshed = Contract.objects.filter(id__in=row_ids).select_related(
+        'domain__region__organization',
+    ).prefetch_related(
+        'facilities', 'user_assignments__physician__user',
+        'shared_rule_links__shared_rule__shift_templates__facility',
+    )
+    by_id = {contract.id: contract for contract in refreshed}
+    return Response(ContractSerializer([by_id[row_id] for row_id in row_ids], many=True).data)
+
+
 def _copy_json_dict(source_value):
     if isinstance(source_value, dict):
         return copy.deepcopy(source_value)

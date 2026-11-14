@@ -137,13 +137,21 @@ export default function OptimizerRunStatistics({ activeRunId }: Props) {
         <div className="optimizer-statistics-table-wrap optimizer-shift-distribution-wrap">
           <table className="scheduler-table optimizer-shift-distribution-table">
             <thead>
-              <tr><th rowSpan={2} className="optimizer-statistics-sticky-user">User</th>{facilityGroups.map((facility) => <th key={facility.id} colSpan={facility.columns.length} className="optimizer-statistics-facility-heading">{facility.name}</th>)}</tr>
-              <tr>{data.shift_columns.map((shift) => <th key={shift.id} title={shift.name}>{shift.time_label}</th>)}</tr>
+              <tr><th rowSpan={2} className="optimizer-statistics-sticky-user">User</th>{facilityGroups.map((facility) => <th key={facility.id} colSpan={facility.columns.length + 1} className="optimizer-statistics-facility-heading">{facility.name}</th>)}</tr>
+              <tr>{facilityGroups.flatMap((facility) => [
+                ...facility.columns.map((shift) => <th key={shift.id} title={shift.name}>{shift.time_label}</th>),
+                <th key={`facility-${facility.id}-total`} className="optimizer-statistics-total-heading">Total</th>,
+              ])}</tr>
             </thead>
             <tbody>
               {data.users.map((user) => <tr key={user.physician_id}>
                 <th scope="row" className="optimizer-statistics-sticky-user">{user.display_name}</th>
-                {data.shift_columns.map((shift) => <td key={shift.id}>{user.shift_counts[String(shift.id)] ?? 0}</td>)}
+                {facilityGroups.flatMap((facility) => [
+                  ...facility.columns.map((shift) => <td key={shift.id}>{user.shift_counts[String(shift.id)] ?? 0}</td>),
+                  <td key={`facility-${facility.id}-total`} className="optimizer-statistics-total-cell">
+                    {facility.columns.reduce((total, shift) => total + (user.shift_counts[String(shift.id)] ?? 0), 0)}
+                  </td>,
+                ])}
               </tr>)}
             </tbody>
           </table>

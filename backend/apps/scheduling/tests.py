@@ -12995,6 +12995,86 @@ class ContractApiTests(TestCase):
             },
         }
 
+    def test_baseline_shared_rules_update_multiple_contracts_atomically(self):
+        first = Contract.objects.create(
+            domain=self.domain, name='First Contract',
+            workload_settings={'period_rules': []},
+            request_settings={'high_request_limit': '3'},
+        )
+        second = Contract.objects.create(
+            domain=self.domain, name='Second Contract',
+            workload_settings={'period_rules': []},
+            request_settings={'high_request_limit': '4'},
+        )
+        first.facilities.add(self.facility)
+        second.facilities.add(self.facility)
+
+        response = self.client.patch(
+            '/api/contract-baseline-rules/',
+            data={
+                'domain': self.domain.id,
+                'contracts': [
+                    {'id': first.id, 'request_settings': {'high_request_limit': '7'}},
+                    {'id': second.id, 'request_settings': {'high_request_limit': '8'}},
+                ],
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(first.request_settings['high_request_limit'], '7')
+        self.assertEqual(second.request_settings['high_request_limit'], '8')
+
+        rejected = self.client.patch(
+            '/api/contract-baseline-rules/',
+            data={
+                'domain': self.domain.id,
+                'contracts': [
+                    {'id': first.id, 'request_settings': {'high_request_limit': '9'}},
+                    {'id': second.id, 'facility_ids': [999999]},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(rejected.status_code, 400)
+        first.refresh_from_db()
+        self.assertEqual(first.request_settings['high_request_limit'], '7')
+
+    def test_baseline_requests_can_unlink_and_edit_shared_penalty(self):
+        contract = Contract.objects.create(
+            domain=self.domain, name='Linked Request Contract',
+            workload_settings={'period_rules': []},
+            request_settings={'weight_high': '7000'},
+        )
+        contract.facilities.add(self.facility)
+        linked = self.client.put('/api/contract-request-penalties/', data={
+            'domain': self.domain.id,
+            'penalties': {
+                'weight_fixed': '', 'weight_high': '25000',
+                'weight_medium': '', 'weight_low': '',
+            },
+            'contracts': [
+                {'id': contract.id, 'shared_fields': ['weight_high']},
+            ],
+        }, format='json')
+        self.assertEqual(linked.status_code, 200)
+
+        response = self.client.patch('/api/contract-baseline-rules/', data={
+            'domain': self.domain.id,
+            'contracts': [{
+                'id': contract.id,
+                'request_settings': {'weight_high': '26000'},
+                'request_penalty_shared_fields': [],
+            }],
+        }, format='json')
+
+        self.assertEqual(response.status_code, 200)
+        contract.refresh_from_db()
+        self.assertEqual(contract.request_settings['weight_high'], '26000')
+        self.assertEqual(contract.request_penalty_shared_fields, [])
+
     def test_create_contract_persists_multiple_period_rules(self):
         response = self.client.post('/api/contracts/', data=self._build_payload(), format='json')
 

@@ -35,10 +35,12 @@ async function apiError(response: Response) {
 export default function RequestPenaltiesView({
   onShowContracts,
   onShowSharedRules,
+  onShowCustomSharedRules,
   onShowUserOverrides,
 }: {
   onShowContracts: () => void
   onShowSharedRules: () => void
+  onShowCustomSharedRules: () => void
   onShowUserOverrides: () => void
 }) {
   const [domains, setDomains] = useState<Domain[]>([])
@@ -123,6 +125,7 @@ export default function RequestPenaltiesView({
     <div className="contract-page-tabs" role="tablist">
       <button type="button" onClick={onShowContracts}>Contracts</button>
       <button type="button" onClick={onShowSharedRules}>Shared Rules</button>
+      <button type="button" onClick={onShowCustomSharedRules}>Custom Shared Rules</button>
       <button type="button" className="active" aria-selected="true">Request Penalties</button>
       <button type="button" onClick={onShowUserOverrides}>User Overrides</button>
     </div>
