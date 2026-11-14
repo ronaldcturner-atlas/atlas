@@ -1,10 +1,10 @@
-# Email notifications: approved behavior and local implementation
+# Email notifications: approved behavior and implementation
 
 Approved product decisions: dedicated notification workstream, 2026-10-22, with local-only build authorization on 2026-10-30. This document is the detailed notification policy referenced by `atlas-source-of-truth.md`.
 
 ## Status and environment boundaries
 
-The implementation is intended for eventual live delivery in Railway `mobile-beta`, but remains unpushed and unactivated until the owner authorizes those steps. It includes a durable event/outbox, dedicated worker, Resend transport, signed webhook handling, recipient controls, templates, history, and desktop/mobile Notifications page. Neither code presence nor local simulation is evidence of verified live delivery.
+The implementation commit is present on the GitHub `mobile-beta` branch. Live delivery in Railway `mobile-beta` remains Off and requires explicit owner authorization. The implementation includes a durable event/outbox, dedicated worker, Resend transport, signed webhook handling, recipient controls, templates, history, and desktop/mobile Notifications page. Neither code presence nor local simulation is evidence of verified live delivery.
 
 **Local Atlas must never send real email or contain Resend credentials.** Only previews and simulation are permitted locally. Development settings hard-disable the transport; it also checks the production settings module, Railway project identity, and exact `mobile-beta` environment before any provider access. Cloning Railway data or environment flags into a development instance cannot enable delivery.
 
@@ -14,7 +14,7 @@ Do not create another checkout, branch, database source of truth, or mobile-spec
 
 - Product name, sender display name/address/domain, logo, footer, support/application/settings links, and beta labeling are configurable. ATLAS and the purchased domain are provisional branding.
 - Initial sending domain: `mail.atlasscheduling.com`; sender: `notifications@mail.atlasscheduling.com`; display name: `ATLAS Beta`.
-- Keep application hosting at the Railway address. Configure outbound sending only, without a monitored inbox or reply forwarding.
+- Use https://www.atlasscheduling.com for beta application links. The Railway address remains available as a fallback. Configure the separate sending subdomain for outbound email only, without a monitored inbox or reply forwarding.
 - Every email prominently says **Do not reply to this email. To respond or take action, open ATLAS using the link below.** Substitute the configured product name.
 - Show shift, facility, date, start/end times, timezone, event explanation, and needed action where relevant. Links require sign-in and current permission. Email itself never accepts, approves, declines, or changes a schedule.
 - All beta test messages are clearly marked **BETA TEST MESSAGE**. History retains the sender identity actually used. Retry payloads remain immutable for provider idempotency; a sender change suppresses the old retry rather than changing its body under the same key.

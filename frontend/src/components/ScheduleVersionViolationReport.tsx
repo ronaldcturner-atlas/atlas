@@ -274,13 +274,6 @@ function userContractLabel(user: ViolationUser) {
     ?? 'No contract'
 }
 
-function normalizedConfiguredValue(value: number | string | null, units?: string | null) {
-  if (value === null || value === undefined || value === '') return null
-  const numericValue = Number(value)
-  const rendered = Number.isFinite(numericValue) ? String(numericValue) : String(value)
-  return units ? `${rendered} ${units.toLowerCase()}` : rendered
-}
-
 function summaryRuleNameForViolation(violation: ViolationRow) {
   if (violation.violation_type === 'CIRCADIAN_BACKWARD_ROTATION') {
     return 'Circadian rhythm'
@@ -299,14 +292,30 @@ function violationOccurrenceLabel(violation: ViolationRow) {
   return 'Date unavailable'
 }
 
-function workloadConfiguredValue(rule: NonNullable<WorkloadScoreRow['rule_rows']>[number]) {
-  const renderRawValue = (value: number | null | undefined, fallback: string) => {
-    if (value === null || value === undefined) return fallback
-    return Number.isInteger(value) ? value.toFixed(1) : String(value)
-  }
-  const minimum = renderRawValue(rule.raw_min_value, 'No minimum')
-  const maximum = renderRawValue(rule.raw_max_value, 'No maximum')
-  return `${minimum} – ${maximum} ${rule.units.toLowerCase()}`
+function combinedRuleSummary(rows: RuleSummaryRow[]) {
+  const combined = new Map<string, RuleSummaryRow>()
+
+  rows.forEach((row) => {
+    const key = [row.score_component, row.area, row.rule_name, row.scope ?? ''].join('|')
+    const existing = combined.get(key)
+    if (existing) {
+      existing.violation_count += row.violation_count
+      existing.total_penalty += row.total_penalty
+      return
+    }
+    combined.set(key, {
+      ...row,
+      contract_name: null,
+      configured: null,
+    })
+  })
+
+  return Array.from(combined.values()).sort((left, right) => (
+    left.area.localeCompare(right.area)
+    || right.total_penalty - left.total_penalty
+    || left.rule_name.localeCompare(right.rule_name)
+    || (left.scope ?? '').localeCompare(right.scope ?? '')
+  ))
 }
 
 function summaryViolationDetails(row: RuleSummaryRow, users: ViolationUser[]) {
@@ -317,9 +326,7 @@ function summaryViolationDetails(row: RuleSummaryRow, users: ViolationUser[]) {
       ;(user.workload_score?.rule_rows ?? []).forEach((rule, index) => {
         if (
           rule.score_contribution <= 0
-          || userContractLabel(user) !== row.contract_name
           || rule.period_type !== row.scope
-          || workloadConfiguredValue(rule) !== row.configured
         ) return
         const occurrence = rule.period_start === rule.period_end
           ? formatDate(rule.period_start)
@@ -337,10 +344,8 @@ function summaryViolationDetails(row: RuleSummaryRow, users: ViolationUser[]) {
       if (
         violation.penalty_amount <= 0
         || violation.score_component !== row.score_component
-        || (violation.contract_name ?? userContractLabel(user)) !== row.contract_name
         || summaryRuleNameForViolation(violation) !== row.rule_name
         || (violation.period_type ?? null) !== row.scope
-        || normalizedConfiguredValue(violation.configured_limit, violation.units) !== row.configured
       ) return
       details.push({
         key: `violation-${user.user_id}-${index}`,
@@ -556,7 +561,7 @@ export default function ScheduleVersionViolationReport({ versionId }: Props) {
   const activePenaltyLabel = PENALTY_FILTERS.find(
     (filter) => filter.key === activePenaltyFilter,
   )?.label ?? 'Total score'
-  const visibleRuleSummary = penaltyContributingRows(report.rule_summary)
+  const visibleRuleSummary = combinedRuleSummary(penaltyContributingRows(report.rule_summary))
   return (
     <div className="violation-report-page">
       <div className="build-workspace-header">
@@ -645,10 +650,8 @@ export default function ScheduleVersionViolationReport({ versionId }: Props) {
               <thead>
                 <tr>
                   <th>Rule area</th>
-                  <th>Contract</th>
                   <th>Rule</th>
                   <th>Scope</th>
-                  <th>Configured</th>
                   <th>Violations</th>
                   <th>Total penalty</th>
                 </tr>
@@ -659,15 +662,13 @@ export default function ScheduleVersionViolationReport({ versionId }: Props) {
                   return (
                     <tr
                       className="violation-summary-hover-row"
-                      key={`${row.score_component}-${row.contract_name}-${row.rule_name}-${index}`}
+                      key={`${row.score_component}-${row.area}-${row.rule_name}-${row.scope ?? ''}-${index}`}
                       onMouseEnter={(event) => openSummaryHover(event, row, details)}
                       onMouseLeave={closeSummaryHoverSoon}
                     >
                       <td>{row.area}</td>
-                      <td>{row.contract_name ?? 'All contracts'}</td>
                       <td>{row.rule_name}</td>
                       <td>{row.scope ? prettyType(row.scope) : '-'}</td>
-                      <td>{row.configured ?? '-'}</td>
                       <td><span className="violation-summary-hover-trigger">{row.violation_count}</span></td>
                       <td>{row.total_penalty.toFixed(1)}</td>
                     </tr>
@@ -676,7 +677,7 @@ export default function ScheduleVersionViolationReport({ versionId }: Props) {
               </tbody>
               <tfoot>
                 <tr>
-                  <th colSpan={6}>Total schedule-block penalty</th>
+                  <th colSpan={4}>Total schedule-block penalty</th>
                   <th>{visibleRuleSummary.reduce((sum, row) => sum + row.total_penalty, 0).toFixed(1)}</th>
                 </tr>
               </tfoot>

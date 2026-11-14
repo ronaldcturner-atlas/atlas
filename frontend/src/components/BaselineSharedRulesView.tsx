@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { Fragment, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { API_BASE } from '../api'
 import { readSessionString, writeSessionSelection } from '../utils/sessionSelection'
 
@@ -17,7 +17,13 @@ type Contract = {
 }
 type Family = 'workload' | 'facilities' | 'shifts' | 'nights' | 'weekends' | 'requests'
 type RequestPenaltyField = 'weight_fixed' | 'weight_high' | 'weight_medium' | 'weight_low'
-type RuleField = { key: string; label: string; kind?: 'number' | 'checkbox' }
+type RuleField = {
+  key: string
+  label: string
+  kind?: 'number' | 'checkbox'
+  startsGroup?: boolean
+  width?: 'wide'
+}
 type RuleRow = { contractId: number; contractName: string; path: Array<string | number>; value: Record<string, unknown> }
 
 const families: Array<{ id: Family; label: string }> = [
@@ -58,13 +64,21 @@ function setAtPath(source: Contract, path: Array<string | number>, nextValue: un
 function CompactFields({ row, fields, onChange }: { row: RuleRow; fields: RuleField[]; onChange: (path: Array<string | number>, value: unknown) => void }) {
   return <div className="baseline-rule-fields">{fields.map((field, index) => {
     const startsMaximumGroup = field.key.startsWith('max_') && !fields[index - 1]?.key.startsWith('max_')
-    return field.kind === 'checkbox'
-      ? <label key={field.key} className="baseline-rule-check"><input type="checkbox" checked={Boolean(row.value[field.key])} onChange={(event) => onChange([...row.path, field.key], event.target.checked)} /><span>{field.label}</span></label>
-      : <label key={field.key} className={startsMaximumGroup ? 'starts-maximum-group' : ''}><span>{field.label}</span><input type="number" min="0" inputMode="numeric" value={String(row.value[field.key] ?? '')} onChange={(event) => onChange([...row.path, field.key], event.target.value)} /></label>
+    const className = [
+      'baseline-rule-field',
+      startsMaximumGroup || field.startsGroup ? 'starts-rule-group' : '',
+      field.width === 'wide' ? 'wide' : '',
+    ].filter(Boolean).join(' ')
+    return <Fragment key={field.key}>
+      {field.kind === 'checkbox'
+        ? <label className={`${className} baseline-rule-check`}><input type="checkbox" checked={Boolean(row.value[field.key])} onChange={(event) => onChange([...row.path, field.key], event.target.checked)} /><span>{field.label}</span></label>
+        : <label className={className}><span>{field.label}</span><input type="number" min="0" inputMode="numeric" value={String(row.value[field.key] ?? '')} onChange={(event) => onChange([...row.path, field.key], event.target.value)} /></label>}
+    </Fragment>
   })}</div>
 }
 
 function RuleGroup({ title, rows, fields, onChange }: { title: string; rows: RuleRow[]; fields: RuleField[]; onChange: (contractId: number, path: Array<string | number>, value: unknown) => void }) {
+  const dense = fields.length > 6
   const rowIds = useMemo(() => Array.from(new Set(rows.map((row) => row.contractId))), [rows])
   const rowIdKey = rowIds.join(',')
   const [selectedContractIds, setSelectedContractIds] = useState<number[]>(rowIds)
@@ -95,15 +109,18 @@ function RuleGroup({ title, rows, fields, onChange }: { title: string; rows: Rul
       onChange(row.contractId, [...row.path, field.key], String(next))
     })
   }
-  return <section className="baseline-rule-group">
-    <div className="baseline-rule-group-heading">
-      <div><h3>{title}</h3><small>{selectedContractIds.length} of {rowIds.length} Contracts selected</small></div>
-      <div><button type="button" onClick={() => setSelectedContractIds(rowIds)}>Select All</button><button type="button" onClick={() => setSelectedContractIds([])}>Clear All</button></div>
-    </div>
-    <div className="baseline-rule-bulk-controls"><span aria-hidden="true" /><span aria-hidden="true" /><div className="baseline-rule-bulk-controls-inner">{numericFields.map((field, index) => {
+  return <section className={`baseline-rule-group${dense ? ' dense' : ''}`}>
+    <div className="baseline-rule-bulk-controls"><div className="baseline-rule-bulk-heading"><h3>{title}</h3><small>{selectedContractIds.length} of {rowIds.length} Contracts selected</small><div><button type="button" onClick={() => setSelectedContractIds(rowIds)}>Select All</button><button type="button" onClick={() => setSelectedContractIds([])}>Clear All</button></div></div><div className="baseline-rule-bulk-controls-inner">{numericFields.map((field, index) => {
       const step = field.key.includes('penalty') ? 1000 : 1
       const startsMaximumGroup = field.key.startsWith('max_') && !numericFields[index - 1]?.key.startsWith('max_')
-      return <div className={`baseline-rule-bulk-control${startsMaximumGroup ? ' starts-maximum-group' : ''}`} key={field.key}><span>{field.label}{step === 1000 ? ' · ±1,000' : ''}</span><button type="button" disabled={!selectedContractIds.length} onClick={() => adjustSelected(field, -step)}>−</button><button type="button" disabled={!selectedContractIds.length} onClick={() => adjustSelected(field, step)}>+</button></div>
+      const className = [
+        'baseline-rule-bulk-control',
+        startsMaximumGroup || field.startsGroup ? 'starts-rule-group' : '',
+        field.width === 'wide' ? 'wide' : '',
+      ].filter(Boolean).join(' ')
+      return <Fragment key={field.key}>
+        <div className={className}><span>{field.label}{step === 1000 ? (dense ? ' · ±1k' : ' · ±1,000') : ''}</span><button type="button" disabled={!selectedContractIds.length} onClick={() => adjustSelected(field, -step)}>−</button><button type="button" disabled={!selectedContractIds.length} onClick={() => adjustSelected(field, step)}>+</button></div>
+      </Fragment>
     })}</div></div>
     <div className="baseline-rule-rows">{rows.map((row, index) => { const selected = selectedContractIds.includes(row.contractId); return <div className={`baseline-rule-row${selected ? ' selected' : ''}`} key={`${row.contractId}-${index}`}><input type="checkbox" checked={selected} aria-label={`Select ${row.contractName}`} onChange={(event) => setSelectedContractIds((ids) => event.target.checked ? Array.from(new Set([...ids, row.contractId])) : ids.filter((id) => id !== row.contractId))} /><strong>{row.contractName}</strong><CompactFields row={row} fields={fields} onChange={(path, value) => onChange(row.contractId, path, value)} /></div> })}</div>
   </section>
@@ -221,7 +238,17 @@ export default function BaselineSharedRulesView({ onShowContracts, onShowCustomS
     {loading ? <div className="scheduler-loading">Loading Shared Rules...</div> : <div className="baseline-rule-content">
       {family === 'facilities' && <section className="baseline-facility-matrix"><div className="baseline-facility-heading"><strong>Contract</strong><span>Eligible facilities</span></div>{drafts.map((contract) => <div className="baseline-facility-row" key={contract.id}><strong>{contract.name}</strong><div className="baseline-facility-bubbles">{visibleFacilities.map((facility) => { const active = contract.facility_ids.includes(facility.id); return <button type="button" key={facility.id} className={active ? 'active' : ''} style={{ '--facility-color': facility.color || '#4f46e5' } as CSSProperties} onClick={() => toggleFacility(contract.id, facility.id)} aria-pressed={active}>{facility.name}</button> })}</div></div>)}</section>}
       {family === 'workload' && <>{groupedPeriods('workload_settings').map((group) => <RuleGroup key={group.key} title={`${periodLabel(group.rows[0].value.period_type)} · ${unitsLabel(group.rows[0].value.units)}`} rows={group.rows} fields={workloadFields} onChange={updatePath} />)}<RuleGroup title="Additional Workload Rules" rows={scalarRows('workload_settings')} fields={[{ key: 'min_time_off_hours', label: 'Min rest hrs' }, { key: 'min_time_off_penalty_weight', label: 'Rest penalty' }, { key: 'max_days_in_row', label: 'Max days in row' }, { key: 'max_days_in_row_penalty_weight', label: 'Max penalty' }, { key: 'max_same_shifts_in_row', label: 'Same shift max' }, { key: 'max_same_shifts_in_row_penalty_weight', label: 'Same shift penalty' }]} onChange={updatePath} /></>}
-      {family === 'nights' && <>{groupedPeriods('night_settings').map((group) => <RuleGroup key={group.key} title={`${periodLabel(group.rows[0].value.period_type)} · Night shifts`} rows={group.rows} fields={nightFields} onChange={updatePath} />)}<RuleGroup title="Night Streak and Recovery" rows={scalarRows('night_settings')} fields={[{ key: 'min_consecutive_night_shifts', label: 'Min consecutive' }, { key: 'min_consecutive_night_shifts_penalty_weight', label: 'Min penalty' }, { key: 'max_consecutive_night_shifts', label: 'Max consecutive' }, { key: 'max_consecutive_night_shifts_penalty_weight', label: 'Max penalty' }, { key: 'days_off_after_night_block', label: 'Recovery days' }, { key: 'days_off_after_night_block_penalty_weight', label: 'Recovery penalty' }]} onChange={updatePath} /></>}
+      {family === 'nights' && <>{groupedPeriods('night_settings').map((group) => <RuleGroup key={group.key} title={`${periodLabel(group.rows[0].value.period_type)} · Night shifts`} rows={group.rows} fields={nightFields} onChange={updatePath} />)}<RuleGroup title="Night Streak and Recovery" rows={scalarRows('night_settings')} fields={[
+        { key: 'min_consecutive_night_shifts', label: 'Min streak' },
+        { key: 'min_consecutive_night_shifts_penalty_weight', label: 'Min pen.' },
+        { key: 'max_consecutive_night_shifts', label: 'Max streak' },
+        { key: 'max_consecutive_night_shifts_penalty_weight', label: 'Max pen.' },
+        { key: 'days_off_after_night_block', label: 'Non-night days', startsGroup: true, width: 'wide' },
+        { key: 'days_off_after_night_block_penalty_weight', label: 'Non-night pen.', width: 'wide' },
+        { key: 'days_off_before_next_night_shift', label: 'Next-night days', startsGroup: true, width: 'wide' },
+        { key: 'days_off_before_next_night_shift_penalty_weight', label: 'Next-night pen.', width: 'wide' },
+        { key: 'night_block_recovery_spread_violations', label: 'Spread', kind: 'checkbox', startsGroup: true },
+      ]} onChange={updatePath} /></>}
       {family === 'weekends' && <>{groupedPeriods('weekend_settings').map((group) => <RuleGroup key={group.key} title={`${periodLabel(group.rows[0].value.period_type)} · Weekend shifts`} rows={group.rows} fields={weekendFields} onChange={updatePath} />)}<RuleGroup title="Weekend Sequences" rows={scalarRows('weekend_settings')} fields={[{ key: 'max_consecutive_weekends', label: 'Max weekends' }, { key: 'max_consecutive_weekends_penalty_weight', label: 'Penalty' }, { key: 'max_consecutive_weekend_shifts', label: 'Max adjacent shifts' }, { key: 'max_consecutive_weekend_shifts_penalty_weight', label: 'Penalty' }, { key: 'block_friday_night_before_weekend_off', label: 'Protect weekend off', kind: 'checkbox' }]} onChange={updatePath} /></>}
       {family === 'requests' && <section className="baseline-request-matrix">
         <div className="baseline-request-toolbar">
