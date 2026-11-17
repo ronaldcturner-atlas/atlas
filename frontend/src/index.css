@@ -910,6 +910,9 @@ select option:checked{
 .baseline-request-pair{display:grid;grid-template-columns:46px 66px;gap:10px}.baseline-request-pair label,.baseline-request-single{display:grid;gap:3px}.baseline-request-pair span,.baseline-request-single span{font-size:9px;color:#aebbd0}
 .baseline-request-pair input{width:46px}.baseline-request-pair label:last-child input{width:66px}.baseline-request-single input{width:54px}.baseline-request-fixed input{width:68px}
 .baseline-request-row input[type="number"]{min-height:29px;padding:4px 6px;box-sizing:border-box}
+.baseline-rule-group:not(.dense) .baseline-rule-bulk-control.wide{width:108px}
+.baseline-rule-group:not(.dense) .baseline-rule-fields>label.wide:not(.baseline-rule-check){width:108px}
+.baseline-rule-group:not(.dense) .baseline-rule-bulk-control.starts-rule-group,.baseline-rule-group:not(.dense) .baseline-rule-fields>label.starts-rule-group{margin-left:24px}
 .baseline-shared-rules-view input[type="number"]{-moz-appearance:textfield;appearance:textfield}.baseline-shared-rules-view input[type="number"]::-webkit-inner-spin-button,.baseline-shared-rules-view input[type="number"]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .scheduler-table.compact input{width:110px}
 @media(max-width:800px){.shared-rule-definition-grid{grid-template-columns:1fr 1fr}.shared-rule-modal{width:96vw}}
@@ -928,6 +931,10 @@ select option:checked{
 .contract-additional-workload-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .contract-additional-workload-card{display:grid;gap:10px;min-width:0;padding:12px;border:1px solid rgba(255,255,255,.12);border-radius:10px;background:rgba(255,255,255,.02)}
 .contract-rule-help{max-width:430px;color:var(--muted);font-size:11px;line-height:1.35}
+.contract-end-time-rest-rules{display:grid;gap:8px}
+.contract-end-time-rest-rule{display:grid;grid-template-columns:minmax(105px,1fr) minmax(105px,1fr) minmax(82px,.7fr) auto;gap:8px;align-items:end;padding:8px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,.025)}
+.contract-end-time-rest-rule input{min-width:0;width:100%}
+.contract-end-time-rest-rule .contract-remove-button{margin-bottom:1px}
 .contract-value-penalty-row,.contract-value-penalty-columns{display:grid;grid-template-columns:96px 124px;gap:14px;align-items:end;justify-content:start}
 .contract-minmax-stack{display:grid;gap:10px;min-width:0}
 .contract-value-penalty-columns>.contract-minmax-stack{display:contents}
@@ -1020,6 +1027,7 @@ select option:checked{
   .contract-priority-admin-card{margin-left:0}
   .contract-rule-options{grid-template-columns:1fr}
   .contract-rule-controls-grid{grid-template-columns:1fr}
+  .contract-end-time-rest-rule{grid-template-columns:1fr 1fr}
 }
 
 .workload-feasibility-card {

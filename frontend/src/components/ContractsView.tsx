@@ -79,7 +79,7 @@ type PeriodType = 'WEEK' | 'MONTH' | 'SCHEDULE_BLOCK' | 'IN_A_ROW'
 type RuleUnits = 'HOURS' | 'SHIFTS'
 
 const workloadPeriodLabels: Record<PeriodType, string> = {
-  WEEK: 'Week',
+  WEEK: 'Rolling 7 days',
   MONTH: 'Month',
   SCHEDULE_BLOCK: 'Schedule Block',
   IN_A_ROW: 'In a row',
@@ -91,7 +91,7 @@ function workloadRuleSummary(rule: MinMaxRule) {
   const behavior = rule.period_type === 'MONTH'
     ? 'Prorated when schedule block covers partial month'
     : rule.period_type === 'WEEK'
-      ? 'Evaluated by calendar week overlap'
+      ? 'Evaluated across every complete rolling seven-day window'
       : 'Not prorated'
   return { units, period, behavior }
 }
@@ -105,6 +105,13 @@ type MinMaxRule = {
   min_penalty_weight: string
   max_penalty_weight: string
   spread_violations: boolean
+}
+
+type EndTimeRestRule = {
+  id: string
+  start_time: string
+  end_time: string
+  minimum_hours: string
 }
 
 type FacilityRule = {
@@ -148,6 +155,7 @@ type WorkloadSettings = {
   min_time_off_hours: string
   min_time_off_penalty_weight: string
   min_time_off_spread_violations: boolean
+  end_time_rest_rules: EndTimeRestRule[]
   circadian_enabled: boolean
   circadian_penalty_weight: string
   min_days_in_row: string
@@ -308,6 +316,15 @@ function makeFacilityRule(facilityId: number): FacilityRule {
   }
 }
 
+function makeEndTimeRestRule(): EndTimeRestRule {
+  return {
+    id: makeId('end-time-rest'),
+    start_time: '00:00',
+    end_time: '',
+    minimum_hours: '',
+  }
+}
+
 function emptyFormState(): ContractFormState {
   return {
     name: '',
@@ -322,6 +339,7 @@ function emptyFormState(): ContractFormState {
       min_time_off_hours: '',
       min_time_off_penalty_weight: '',
       min_time_off_spread_violations: false,
+      end_time_rest_rules: [],
       circadian_enabled: false,
       circadian_penalty_weight: '',
       min_days_in_row: '',
@@ -501,6 +519,13 @@ function normalizeContractToForm(contract: ContractRecord): ContractFormState {
       period_rules: ((workloadSettings.period_rules && workloadSettings.period_rules.length)
         ? workloadSettings.period_rules
         : fallback.workload_settings.period_rules).map((rule) => normalizeMinMaxRule(rule as Partial<MinMaxRule> & Record<string, unknown>)),
+      end_time_rest_rules: (Array.isArray(workloadSettings.end_time_rest_rules)
+        ? workloadSettings.end_time_rest_rules
+        : []).map((rule) => ({
+          ...makeEndTimeRestRule(),
+          ...rule,
+          id: makeId('end-time-rest'),
+        })),
     },
     shift_settings: {
       rules: (Array.isArray(shiftSettings.rules)
@@ -582,6 +607,7 @@ function sanitizeFormPayload(formState: ContractFormState) {
     workload_settings: {
       ...workloadSettings,
       period_rules: formState.workload_settings.period_rules.map(({ id, ...rule }) => rule),
+      end_time_rest_rules: formState.workload_settings.end_time_rest_rules.map(({ id, ...rule }) => rule),
     },
     shift_settings: {
       rules: formState.shift_settings.rules.map((rule) => {
@@ -890,6 +916,19 @@ export default function ContractsView() {
     if (minimumDays && Number(minimumDays) < 2) {
       setActiveTab('workload')
       setError('Minimum days in a row must be left blank or be 2 or greater.')
+      return
+    }
+
+    const invalidEndTimeRule = formState.workload_settings.end_time_rest_rules.find((rule) => (
+      !rule.start_time
+      || !rule.end_time
+      || !rule.minimum_hours.trim()
+      || rule.start_time === rule.end_time
+      || Number(rule.minimum_hours) < 0
+    ))
+    if (invalidEndTimeRule) {
+      setActiveTab('workload')
+      setError('Each end-time rest rule needs two different times and a nonnegative minimum number of hours.')
       return
     }
 
@@ -1310,7 +1349,7 @@ export default function ContractsView() {
               {activeTab === 'workload' && (
                 <div className="contract-section-stack">
                   <h3>Expected Workload Rules</h3>
-                  <div className="request-existing-note">Schedule Block rules apply to the whole schedule block. Month rules are prorated when the schedule block covers only part of a month. Week rules are evaluated by week.</div>
+                  <div className="request-existing-note">Schedule Block rules apply to the whole schedule block. Month rules are prorated when the schedule block covers only part of a month. Rolling 7 days rules evaluate every complete consecutive seven-day window inside the schedule block.</div>
                   <div className="contract-rule-grid">
                     {formState.workload_settings.period_rules.map((rule, index) => {
                       const summary = workloadRuleSummary(rule)
@@ -1333,7 +1372,7 @@ export default function ContractsView() {
                           </div>
                         </div>
                         <div className="contract-rule-controls-grid">
-                          <label className="facility-field"><span>Period</span><select value={rule.period_type} onChange={(event) => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, period_rules: current.workload_settings.period_rules.map((item, itemIndex) => itemIndex === index ? { ...item, period_type: event.target.value as PeriodType } : item) } }))}><option value="WEEK">Week</option><option value="MONTH">Month</option><option value="SCHEDULE_BLOCK">Schedule Block</option></select></label>
+                          <label className="facility-field"><span>Period</span><select value={rule.period_type} onChange={(event) => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, period_rules: current.workload_settings.period_rules.map((item, itemIndex) => itemIndex === index ? { ...item, period_type: event.target.value as PeriodType } : item) } }))}><option value="WEEK">Rolling 7 days</option><option value="MONTH">Month</option><option value="SCHEDULE_BLOCK">Schedule Block</option></select></label>
                           <label className="facility-field"><span>Units</span><select value={rule.units} onChange={(event) => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, period_rules: current.workload_settings.period_rules.map((item, itemIndex) => itemIndex === index ? { ...item, units: event.target.value as RuleUnits } : item) } }))}><option value="HOURS">Hours</option><option value="SHIFTS">Shifts</option></select></label>
                           <label className="inline-checkbox-field"><span>Spread violations</span><input type="checkbox" checked={rule.spread_violations} onChange={(event) => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, period_rules: current.workload_settings.period_rules.map((item, itemIndex) => itemIndex === index ? { ...item, spread_violations: event.target.checked } : item) } }))} /></label>
                         </div>
@@ -1349,9 +1388,21 @@ export default function ContractsView() {
                       <div className="contract-minmax-title">Time off between shifts</div>
                       <div className="contract-value-penalty-row">
                         <label className="facility-field"><span>Minimum hours</span><input type="number" value={formState.workload_settings.min_time_off_hours} onChange={(event) => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, min_time_off_hours: event.target.value } }))} /></label>
-                        <label className="facility-field"><span>Penalty weight</span><input type="number" value={formState.workload_settings.min_time_off_penalty_weight} onChange={(event) => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, min_time_off_penalty_weight: event.target.value } }))} /></label>
+                        <label className="facility-field"><span>Penalty</span><input type="number" value={formState.workload_settings.min_time_off_penalty_weight} onChange={(event) => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, min_time_off_penalty_weight: event.target.value } }))} /></label>
                       </div>
                       <label className="inline-checkbox-field"><span>Spread violations</span><input type="checkbox" checked={formState.workload_settings.min_time_off_spread_violations} onChange={(event) => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, min_time_off_spread_violations: event.target.checked } }))} /></label>
+                      <div className="contract-rule-help">Rest and recovery are soft rules. Each missing half hour adds its proportional share of the configured hourly penalty. The general minimum applies unless a shift ends inside one of the windows below. Windows may cross midnight; if windows overlap, the highest required rest applies.</div>
+                      <div className="contract-end-time-rest-rules">
+                        {formState.workload_settings.end_time_rest_rules.map((rule, index) => (
+                          <div className="contract-end-time-rest-rule" key={rule.id}>
+                            <label className="facility-field"><span>Ends from</span><input type="time" value={rule.start_time} onChange={(event) => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, end_time_rest_rules: current.workload_settings.end_time_rest_rules.map((item, itemIndex) => itemIndex === index ? { ...item, start_time: event.target.value } : item) } }))} /></label>
+                            <label className="facility-field"><span>Through</span><input type="time" value={rule.end_time} onChange={(event) => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, end_time_rest_rules: current.workload_settings.end_time_rest_rules.map((item, itemIndex) => itemIndex === index ? { ...item, end_time: event.target.value } : item) } }))} /></label>
+                            <label className="facility-field"><span>Hours off</span><input type="number" min="0" step="1" value={rule.minimum_hours} onChange={(event) => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, end_time_rest_rules: current.workload_settings.end_time_rest_rules.map((item, itemIndex) => itemIndex === index ? { ...item, minimum_hours: event.target.value } : item) } }))} /></label>
+                            <button type="button" className="contract-remove-button" onClick={() => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, end_time_rest_rules: current.workload_settings.end_time_rest_rules.filter((_, itemIndex) => itemIndex !== index) } }))}>Remove</button>
+                          </div>
+                        ))}
+                      </div>
+                      <button type="button" className="secondary-action" onClick={() => setFormState((current) => ({ ...current, workload_settings: { ...current.workload_settings, end_time_rest_rules: [...current.workload_settings.end_time_rest_rules, makeEndTimeRestRule()] } }))}>Add End-Time Rest Rule</button>
                     </div>
                     <div className="contract-additional-workload-card">
                       <div className="contract-minmax-title">Circadian rhythm</div>
@@ -1435,7 +1486,7 @@ export default function ContractsView() {
                               }))
                               return <div key={rule.id} className="contract-rule-row compact-facility-rule">
                                 <div className="contract-facility-target-grid">
-                                  <label className="facility-field facility-target-period"><span>Period</span><select value={rule.period_type} onChange={(event) => updateRule({ period_type: event.target.value as PeriodType })}><option value="WEEK">Week</option><option value="MONTH">Month</option><option value="SCHEDULE_BLOCK">Schedule Block</option></select></label>
+                                  <label className="facility-field facility-target-period"><span>Period</span><select value={rule.period_type} onChange={(event) => updateRule({ period_type: event.target.value as PeriodType })}><option value="WEEK">Rolling 7 days</option><option value="MONTH">Month</option><option value="SCHEDULE_BLOCK">Schedule Block</option></select></label>
                                   <label className="facility-field facility-target-units"><span>Units</span><select value={rule.units} onChange={(event) => updateRule({ units: event.target.value as RuleUnits })}><option value="SHIFTS">Shifts</option><option value="HOURS">Hours</option></select></label>
                                   <label className="facility-field facility-target-minimum"><span>Minimum</span><input type="number" min="0" value={rule.min_value} onChange={(event) => updateRule({ min_value: event.target.value })} /></label>
                                   <label className="facility-field facility-target-minimum-penalty"><span>Minimum penalty</span><input type="number" min="0" value={rule.min_penalty_weight} onChange={(event) => updateRule({ min_penalty_weight: event.target.value })} /></label>
@@ -1469,7 +1520,7 @@ export default function ContractsView() {
                             <div>
                               <strong>{sharedRule.name}</strong>
                               <div className="table-subtext">
-                                {sharedRule.active && sharedRule.enabled ? 'Active' : 'Inactive'} · {sharedRule.period_type === 'SCHEDULE_BLOCK' ? 'Schedule Block' : sharedRule.period_type === 'MONTH' ? 'Month' : 'Week'} · {sharedRule.units === 'HOURS' ? 'Hours' : 'Shifts'} · Spread {sharedRule.spread_violations ? 'on' : 'off'}
+                                {sharedRule.active && sharedRule.enabled ? 'Active' : 'Inactive'} · {sharedRule.period_type === 'SCHEDULE_BLOCK' ? 'Schedule Block' : sharedRule.period_type === 'MONTH' ? 'Month' : 'Rolling 7 days'} · {sharedRule.units === 'HOURS' ? 'Hours' : 'Shifts'} · Spread {sharedRule.spread_violations ? 'on' : 'off'}
                               </div>
                             </div>
                             <div className="shared-rule-contract-actions">
@@ -1632,7 +1683,7 @@ export default function ContractsView() {
                                 updateRule(periodType === 'IN_A_ROW'
                                   ? { period_type: periodType, units: 'SHIFTS', min_value: '', min_penalty_weight: '' }
                                   : { period_type: periodType })
-                              }}><option value="WEEK">Week</option><option value="MONTH">Month</option><option value="SCHEDULE_BLOCK">Schedule Block</option><option value="IN_A_ROW" disabled={anotherInARowRuleExists}>In a row</option></select></label>
+                              }}><option value="WEEK">Rolling 7 days</option><option value="MONTH">Month</option><option value="SCHEDULE_BLOCK">Schedule Block</option><option value="IN_A_ROW" disabled={anotherInARowRuleExists}>In a row</option></select></label>
                               <label className="facility-field"><span>Units</span><select value={rule.units} disabled={inARow} onChange={(event) => updateRule({ units: event.target.value as RuleUnits })}><option value="HOURS">Hours</option><option value="SHIFTS">Shifts</option></select></label>
                               <label className="inline-checkbox-field"><span>Spread violations</span><input type="checkbox" checked={rule.spread_violations} onChange={(event) => updateRule({ spread_violations: event.target.checked })} /></label>
                             </div>
@@ -1685,7 +1736,7 @@ export default function ContractsView() {
                           </div>
                         </div>
                         <div className="contract-rule-controls-grid">
-                          <label className="facility-field"><span>Period</span><select value={rule.period_type} onChange={(event) => setFormState((current) => ({ ...current, night_settings: { ...current.night_settings, period_rules: current.night_settings.period_rules.map((item, itemIndex) => itemIndex === index ? { ...item, period_type: event.target.value as PeriodType } : item) } }))}><option value="WEEK">Week</option><option value="MONTH">Month</option><option value="SCHEDULE_BLOCK">Schedule Block</option></select></label>
+                          <label className="facility-field"><span>Period</span><select value={rule.period_type} onChange={(event) => setFormState((current) => ({ ...current, night_settings: { ...current.night_settings, period_rules: current.night_settings.period_rules.map((item, itemIndex) => itemIndex === index ? { ...item, period_type: event.target.value as PeriodType } : item) } }))}><option value="WEEK">Rolling 7 days</option><option value="MONTH">Month</option><option value="SCHEDULE_BLOCK">Schedule Block</option></select></label>
                           <label className="inline-checkbox-field"><span>Spread violations</span><input type="checkbox" checked={rule.spread_violations} onChange={(event) => setFormState((current) => ({ ...current, night_settings: { ...current.night_settings, period_rules: current.night_settings.period_rules.map((item, itemIndex) => itemIndex === index ? { ...item, spread_violations: event.target.checked } : item) } }))} /></label>
                         </div>
                         <button type="button" className="contract-remove-button" onClick={() => setFormState((current) => ({ ...current, night_settings: { ...current.night_settings, period_rules: current.night_settings.period_rules.filter((_, itemIndex) => itemIndex !== index) } }))} disabled={formState.night_settings.period_rules.length === 1}>Remove</button>
@@ -1717,8 +1768,8 @@ export default function ContractsView() {
                           <label className="facility-field"><span>Days before next night block</span><input type="number" value={formState.night_settings.days_off_before_next_night_shift} onChange={(event) => setFormState((current) => ({ ...current, night_settings: { ...current.night_settings, days_off_before_next_night_shift: event.target.value } }))} /></label>
                         </div>
                         <div className="contract-minmax-stack">
-                          <label className="facility-field"><span>Non-night penalty</span><input type="number" value={formState.night_settings.days_off_after_night_block_penalty_weight} onChange={(event) => setFormState((current) => ({ ...current, night_settings: { ...current.night_settings, days_off_after_night_block_penalty_weight: event.target.value } }))} /></label>
-                          <label className="facility-field"><span>Next night-block penalty</span><input type="number" value={formState.night_settings.days_off_before_next_night_shift_penalty_weight} onChange={(event) => setFormState((current) => ({ ...current, night_settings: { ...current.night_settings, days_off_before_next_night_shift_penalty_weight: event.target.value } }))} /></label>
+                          <label className="facility-field"><span>Non-night penalty per missing day</span><input type="number" value={formState.night_settings.days_off_after_night_block_penalty_weight} onChange={(event) => setFormState((current) => ({ ...current, night_settings: { ...current.night_settings, days_off_after_night_block_penalty_weight: event.target.value } }))} /></label>
+                          <label className="facility-field"><span>Next night-block penalty per missing day</span><input type="number" value={formState.night_settings.days_off_before_next_night_shift_penalty_weight} onChange={(event) => setFormState((current) => ({ ...current, night_settings: { ...current.night_settings, days_off_before_next_night_shift_penalty_weight: event.target.value } }))} /></label>
                         </div>
                       </div>
                       <label className="inline-checkbox-field"><span>Spread violations</span><input type="checkbox" checked={formState.night_settings.night_block_recovery_spread_violations} onChange={(event) => setFormState((current) => ({ ...current, night_settings: { ...current.night_settings, night_block_recovery_spread_violations: event.target.checked } }))} /></label>

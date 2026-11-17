@@ -262,7 +262,7 @@ function violationLabel(violation: ViolationRow) {
 }
 
 function violationPeriodLabel(violation: ViolationRow) {
-  if (violation.period_type === 'WEEK') return 'Week'
+  if (violation.period_type === 'WEEK') return 'Rolling 7 days'
   if (violation.period_type === 'MONTH') return 'Month'
   return 'Block'
 }

@@ -511,7 +511,7 @@ function nightPeriodLabel(periodType: string, start: string, end: string) {
     return startDate.toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' })
   }
   if (periodType === 'WEEK') {
-    return `Week of ${startDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })}`
+    return `Rolling 7 days · ${startDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })}–${endDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })}`
   }
   return `Full block · ${startDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })}–${endDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}`
 }

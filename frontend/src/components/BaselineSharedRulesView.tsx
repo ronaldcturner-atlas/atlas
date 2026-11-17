@@ -31,7 +31,7 @@ const families: Array<{ id: Family; label: string }> = [
   { id: 'shifts', label: 'Shifts' }, { id: 'nights', label: 'Nights' },
   { id: 'weekends', label: 'Weekends' }, { id: 'requests', label: 'Requests' },
 ]
-const periodLabel = (value: unknown) => value === 'SCHEDULE_BLOCK' ? 'Schedule Block' : value === 'MONTH' ? 'Month' : value === 'WEEK' ? 'Week' : String(value || 'Rule')
+const periodLabel = (value: unknown) => value === 'SCHEDULE_BLOCK' ? 'Schedule Block' : value === 'MONTH' ? 'Month' : value === 'WEEK' ? 'Rolling 7 days' : String(value || 'Rule')
 const unitsLabel = (value: unknown) => value === 'HOURS' ? 'Hours' : value === 'SHIFTS' ? 'Shifts' : ''
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 
@@ -119,7 +119,7 @@ function RuleGroup({ title, rows, fields, onChange }: { title: string; rows: Rul
         field.width === 'wide' ? 'wide' : '',
       ].filter(Boolean).join(' ')
       return <Fragment key={field.key}>
-        <div className={className}><span>{field.label}{step === 1000 ? (dense ? ' · ±1k' : ' · ±1,000') : ''}</span><button type="button" disabled={!selectedContractIds.length} onClick={() => adjustSelected(field, -step)}>−</button><button type="button" disabled={!selectedContractIds.length} onClick={() => adjustSelected(field, step)}>+</button></div>
+        <div className={className}><span>{field.label}{step === 1000 ? ' · ±1k' : ''}</span><button type="button" disabled={!selectedContractIds.length} onClick={() => adjustSelected(field, -step)}>−</button><button type="button" disabled={!selectedContractIds.length} onClick={() => adjustSelected(field, step)}>+</button></div>
       </Fragment>
     })}</div></div>
     <div className="baseline-rule-rows">{rows.map((row, index) => { const selected = selectedContractIds.includes(row.contractId); return <div className={`baseline-rule-row${selected ? ' selected' : ''}`} key={`${row.contractId}-${index}`}><input type="checkbox" checked={selected} aria-label={`Select ${row.contractName}`} onChange={(event) => setSelectedContractIds((ids) => event.target.checked ? Array.from(new Set([...ids, row.contractId])) : ids.filter((id) => id !== row.contractId))} /><strong>{row.contractName}</strong><CompactFields row={row} fields={fields} onChange={(path, value) => onChange(row.contractId, path, value)} /></div> })}</div>
@@ -222,9 +222,9 @@ export default function BaselineSharedRulesView({ onShowContracts, onShowCustomS
   const periodRows = (settings: 'workload_settings' | 'night_settings' | 'weekend_settings') => drafts.flatMap((contract) => ((contract[settings].period_rules || []) as PeriodRule[]).map((value, index) => ({ contractId: contract.id, contractName: contract.name, path: [settings, 'period_rules', index], value })))
   const groupedPeriods = (settings: 'workload_settings' | 'night_settings' | 'weekend_settings') => Array.from(new Map(periodRows(settings).map((row) => [`${row.value.period_type}-${row.value.units || ''}`, [] as RuleRow[]])).entries()).map(([key]) => ({ key, rows: periodRows(settings).filter((row) => `${row.value.period_type}-${row.value.units || ''}` === key) }))
   const scalarRows = (settings: 'workload_settings' | 'night_settings' | 'weekend_settings' | 'request_settings') => drafts.map((contract) => ({ contractId: contract.id, contractName: contract.name, path: [settings], value: contract[settings] as Record<string, unknown> }))
-  const workloadFields: RuleField[] = [{ key: 'min_value', label: 'Min' }, { key: 'min_penalty_weight', label: 'Min penalty' }, { key: 'max_value', label: 'Max' }, { key: 'max_penalty_weight', label: 'Max penalty' }, { key: 'spread_violations', label: 'Spread', kind: 'checkbox' }]
-  const nightFields: RuleField[] = [{ key: 'min_shifts', label: 'Min' }, { key: 'min_penalty_weight', label: 'Min penalty' }, { key: 'max_shifts', label: 'Max' }, { key: 'max_penalty_weight', label: 'Max penalty' }, { key: 'spread_violations', label: 'Spread', kind: 'checkbox' }]
-  const weekendFields: RuleField[] = [{ key: 'min_volume', label: 'Min' }, { key: 'min_penalty_weight', label: 'Min penalty' }, { key: 'max_volume', label: 'Max' }, { key: 'max_penalty_weight', label: 'Max penalty' }, { key: 'spread_violations', label: 'Spread', kind: 'checkbox' }]
+  const workloadFields: RuleField[] = [{ key: 'min_value', label: 'Min' }, { key: 'min_penalty_weight', label: 'Penalty' }, { key: 'max_value', label: 'Max' }, { key: 'max_penalty_weight', label: 'Penalty' }, { key: 'spread_violations', label: 'Spread', kind: 'checkbox' }]
+  const nightFields: RuleField[] = [{ key: 'min_shifts', label: 'Min' }, { key: 'min_penalty_weight', label: 'Penalty' }, { key: 'max_shifts', label: 'Max' }, { key: 'max_penalty_weight', label: 'Penalty' }, { key: 'spread_violations', label: 'Spread', kind: 'checkbox' }]
+  const weekendFields: RuleField[] = [{ key: 'min_volume', label: 'Min' }, { key: 'min_penalty_weight', label: 'Penalty' }, { key: 'max_volume', label: 'Max' }, { key: 'max_penalty_weight', label: 'Penalty' }, { key: 'spread_violations', label: 'Spread', kind: 'checkbox' }]
 
   return <div className="facilities-view-card baseline-shared-rules-view">
     <div className="contract-page-tabs" role="tablist"><button type="button" onClick={onShowContracts}>Contracts</button><button type="button" className="active">Shared Rules</button><button type="button" onClick={onShowCustomSharedRules}>Custom Shared Rules</button><button type="button" onClick={onShowUserOverrides}>User Overrides</button></div>
@@ -237,16 +237,16 @@ export default function BaselineSharedRulesView({ onShowContracts, onShowCustomS
     <div className="baseline-family-tabs" role="tablist">{families.map((item) => <button type="button" key={item.id} className={family === item.id ? 'active' : ''} onClick={() => setFamily(item.id)}>{item.label}</button>)}</div>
     {loading ? <div className="scheduler-loading">Loading Shared Rules...</div> : <div className="baseline-rule-content">
       {family === 'facilities' && <section className="baseline-facility-matrix"><div className="baseline-facility-heading"><strong>Contract</strong><span>Eligible facilities</span></div>{drafts.map((contract) => <div className="baseline-facility-row" key={contract.id}><strong>{contract.name}</strong><div className="baseline-facility-bubbles">{visibleFacilities.map((facility) => { const active = contract.facility_ids.includes(facility.id); return <button type="button" key={facility.id} className={active ? 'active' : ''} style={{ '--facility-color': facility.color || '#4f46e5' } as CSSProperties} onClick={() => toggleFacility(contract.id, facility.id)} aria-pressed={active}>{facility.name}</button> })}</div></div>)}</section>}
-      {family === 'workload' && <>{groupedPeriods('workload_settings').map((group) => <RuleGroup key={group.key} title={`${periodLabel(group.rows[0].value.period_type)} · ${unitsLabel(group.rows[0].value.units)}`} rows={group.rows} fields={workloadFields} onChange={updatePath} />)}<RuleGroup title="Additional Workload Rules" rows={scalarRows('workload_settings')} fields={[{ key: 'min_time_off_hours', label: 'Min rest hrs' }, { key: 'min_time_off_penalty_weight', label: 'Rest penalty' }, { key: 'max_days_in_row', label: 'Max days in row' }, { key: 'max_days_in_row_penalty_weight', label: 'Max penalty' }, { key: 'max_same_shifts_in_row', label: 'Same shift max' }, { key: 'max_same_shifts_in_row_penalty_weight', label: 'Same shift penalty' }]} onChange={updatePath} /></>}
+      {family === 'workload' && <>{groupedPeriods('workload_settings').map((group) => <RuleGroup key={group.key} title={`${periodLabel(group.rows[0].value.period_type)} · ${unitsLabel(group.rows[0].value.units)}`} rows={group.rows} fields={workloadFields} onChange={updatePath} />)}<RuleGroup title="Additional Workload Rules" rows={scalarRows('workload_settings')} fields={[{ key: 'min_time_off_hours', label: 'Min rest hrs', width: 'wide' }, { key: 'min_time_off_penalty_weight', label: 'Penalty', width: 'wide' }, { key: 'max_days_in_row', label: 'Max days in row', startsGroup: true, width: 'wide' }, { key: 'max_days_in_row_penalty_weight', label: 'Penalty', width: 'wide' }, { key: 'max_same_shifts_in_row', label: 'Same shift max', startsGroup: true, width: 'wide' }, { key: 'max_same_shifts_in_row_penalty_weight', label: 'Penalty', width: 'wide' }]} onChange={updatePath} /></>}
       {family === 'nights' && <>{groupedPeriods('night_settings').map((group) => <RuleGroup key={group.key} title={`${periodLabel(group.rows[0].value.period_type)} · Night shifts`} rows={group.rows} fields={nightFields} onChange={updatePath} />)}<RuleGroup title="Night Streak and Recovery" rows={scalarRows('night_settings')} fields={[
         { key: 'min_consecutive_night_shifts', label: 'Min streak' },
-        { key: 'min_consecutive_night_shifts_penalty_weight', label: 'Min pen.' },
+        { key: 'min_consecutive_night_shifts_penalty_weight', label: 'Penalty' },
         { key: 'max_consecutive_night_shifts', label: 'Max streak' },
-        { key: 'max_consecutive_night_shifts_penalty_weight', label: 'Max pen.' },
+        { key: 'max_consecutive_night_shifts_penalty_weight', label: 'Penalty' },
         { key: 'days_off_after_night_block', label: 'Non-night days', startsGroup: true, width: 'wide' },
-        { key: 'days_off_after_night_block_penalty_weight', label: 'Non-night pen.', width: 'wide' },
+        { key: 'days_off_after_night_block_penalty_weight', label: 'Penalty', width: 'wide' },
         { key: 'days_off_before_next_night_shift', label: 'Next-night days', startsGroup: true, width: 'wide' },
-        { key: 'days_off_before_next_night_shift_penalty_weight', label: 'Next-night pen.', width: 'wide' },
+        { key: 'days_off_before_next_night_shift_penalty_weight', label: 'Penalty', width: 'wide' },
         { key: 'night_block_recovery_spread_violations', label: 'Spread', kind: 'checkbox', startsGroup: true },
       ]} onChange={updatePath} /></>}
       {family === 'weekends' && <>{groupedPeriods('weekend_settings').map((group) => <RuleGroup key={group.key} title={`${periodLabel(group.rows[0].value.period_type)} · Weekend shifts`} rows={group.rows} fields={weekendFields} onChange={updatePath} />)}<RuleGroup title="Weekend Sequences" rows={scalarRows('weekend_settings')} fields={[{ key: 'max_consecutive_weekends', label: 'Max weekends' }, { key: 'max_consecutive_weekends_penalty_weight', label: 'Penalty' }, { key: 'max_consecutive_weekend_shifts', label: 'Max adjacent shifts' }, { key: 'max_consecutive_weekend_shifts_penalty_weight', label: 'Penalty' }, { key: 'block_friday_night_before_weekend_off', label: 'Protect weekend off', kind: 'checkbox' }]} onChange={updatePath} /></>}
@@ -258,11 +258,11 @@ export default function BaselineSharedRulesView({ onShowContracts, onShowCustomS
         <div className="baseline-request-bulk-controls">
           <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
           {[
-            ['High', [['Limit', 'high_request_limit', 1], ['Penalty · ±1,000', 'weight_high', 1000]]],
-            ['Medium', [['Limit', 'medium_request_limit', 1], ['Penalty · ±1,000', 'weight_medium', 1000]]],
-            ['Low', [['Limit', 'low_request_limit', 1], ['Penalty · ±1,000', 'weight_low', 1000]]],
+            ['High', [['Limit', 'high_request_limit', 1], ['Penalty · ±1k', 'weight_high', 1000]]],
+            ['Medium', [['Limit', 'medium_request_limit', 1], ['Penalty · ±1k', 'weight_medium', 1000]]],
+            ['Low', [['Limit', 'low_request_limit', 1], ['Penalty · ±1k', 'weight_low', 1000]]],
             ['Weekend', [['Limit', 'weekend_request_limit', 1]]],
-            ['Fixed · Admin only', [['Penalty · ±1,000', 'weight_fixed', 1000]]],
+            ['Fixed · Admin only', [['Penalty · ±1k', 'weight_fixed', 1000]]],
           ].map(([groupLabel, controls]) => <div className={`baseline-request-bulk-group${(controls as (string | number)[][]).length > 1 ? ' request-priority-pair' : ''}`} key={String(groupLabel)}><strong>{String(groupLabel)}</strong><div>{(controls as (string | number)[][]).map(([label, key, step]) => <div className="baseline-request-bulk-control" key={String(key)}><span>{String(label)}</span><button type="button" disabled={!selectedRequestContractIds.length} onClick={() => adjustSelectedRequestValues(String(key), -Number(step))}>−</button><button type="button" disabled={!selectedRequestContractIds.length} onClick={() => adjustSelectedRequestValues(String(key), Number(step))}>+</button></div>)}</div></div>)}
         </div>
         <div className="baseline-request-heading"><span></span><strong>Contract</strong><span>Allowed types</span><span>High</span><span>Medium</span><span>Low</span><span>Weekend</span><span>Fixed · Admin only</span></div>
