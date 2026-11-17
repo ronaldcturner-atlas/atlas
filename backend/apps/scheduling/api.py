@@ -2831,7 +2831,13 @@ def shift_trades(request):
         )
         if physician is not None:
             access_filter |= Q(requester=physician) | Q(recipient=physician)
-        trades = list(_trade_queryset().filter(access_filter).distinct()[:200])
+        trade_id = request.query_params.get('trade_id')
+        trades_query = _trade_queryset().filter(access_filter)
+        if trade_id:
+            if not trade_id.isdecimal():
+                return Response({'detail': 'Invalid trade request.'}, status=400)
+            trades_query = trades_query.filter(pk=trade_id)
+        trades = list(trades_query.distinct()[:200])
         viewed_trade_ids = set(ShiftTradeView.objects.filter(
             user=request.user,
             trade_id__in=[trade.id for trade in trades],

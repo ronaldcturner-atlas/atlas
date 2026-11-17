@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from apps.domains.permissions import has_permission
 from apps.scheduling.models import ScheduleBlock, ScheduleShiftAssignment, ScheduleShiftInstance
 from .service import record_event
+from .templates import assignment_content
 from .models import AssignmentNotificationJournal, NotificationAudit
 
 logger = logging.getLogger(__name__)
@@ -22,9 +23,11 @@ def snapshot(domain_id, roots):
     instance_ids = list(instances.select_for_update().order_by('pk').values_list('pk', flat=True))
     rows = ScheduleShiftAssignment.objects.select_for_update(of=('self',)).filter(shift_instance_id__in=instance_ids,
         optimizer_run_id=F('shift_instance__schedule_version__published_optimizer_run_id')).select_related(
-            'physician__user', 'shift_instance__facility')
+            'physician__user', 'shift_instance__facility', 'shift_instance__schedule_version')
     return {str(row.pk): {'user': row.physician.user_id, 'instance': row.shift_instance_id,
-        'facility': row.shift_instance.facility.name, 'start': row.shift_instance.start_datetime.isoformat(),
+        'facility': row.shift_instance.facility.name,
+        'name': row.physician.display_name or row.physician.user.get_full_name() or row.physician.user.username,
+        'domain': row.shift_instance.schedule_version.domain_id, 'date': row.shift_instance.date.isoformat(), 'start': row.shift_instance.start_datetime.isoformat(),
         'end': row.shift_instance.end_datetime.isoformat(), 'timezone': row.shift_instance.facility.timezone}
         for row in rows}
 
@@ -92,16 +95,17 @@ def notification_action(function):
                         if row:
                             recipients.add(row['user'])
                             descriptions.append(f"{label}: {row['facility']} {row['start']} to {row['end']} ({row['timezone']})")
+                payload = {'title': 'Your published assignment changed', 'description': '\n'.join(descriptions),
+                    'assignment_ids': changed, 'path': '/',
+                    'recipient_content': assignment_content(before, after, recipients, urgent)}
                 journal = AssignmentNotificationJournal.objects.create(domain=domain, actor=request.user,
                     recipients=sorted(recipients), notify=bool(notify), urgent=urgent,
-                    payload={'title': 'Your published assignment changed', 'description': '\n'.join(descriptions),
-                        'assignment_ids': changed, 'path': '/'})
+                    payload=payload)
                 try:
                     with transaction.atomic():
                         record_event(key=f'assignment/{journal.key}', kind='assignment_changed', domain=domain,
                             recipients=recipients, actor=request.user, notify=bool(notify), urgent=urgent,
-                            payload={'title': 'Your published assignment changed', 'description': '\n'.join(descriptions),
-                                'assignment_ids': changed, 'path': '/'})
+                            payload=payload)
                 except Exception:
                     logger.error('notification_event_capture_failed', extra={'block_id': block.pk})
         return response

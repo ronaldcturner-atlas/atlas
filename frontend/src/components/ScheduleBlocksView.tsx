@@ -296,10 +296,10 @@ export default function ScheduleBlocksView({
   const [backdateTransfers, setBackdateTransfers] = useState<Record<number, number | null>>({})
   const [isBackdateLoading, setIsBackdateLoading] = useState(false)
 
-  const fetchBlocks = async () => {
+  const fetchBlocks = async (silent = false) => {
     try {
-      setIsLoading(true)
-      setError(null)
+      if (!silent) setIsLoading(true)
+      if (!silent) setError(null)
 
       const [response, domainsResponse, managedDomainsResponse] = await Promise.all([
         fetch(`${API_BASE}/schedule-blocks/`, { credentials: 'include' }),
@@ -331,12 +331,14 @@ export default function ScheduleBlocksView({
       console.error(fetchError)
       setError(fetchError instanceof Error ? fetchError.message : 'Unable to load Schedule Blocks right now.')
     } finally {
-      setIsLoading(false)
+      if (!silent) setIsLoading(false)
     }
   }
 
   useEffect(() => {
-    fetchBlocks()
+    void fetchBlocks()
+    const timer = window.setInterval(() => void fetchBlocks(true), 30_000)
+    return () => window.clearInterval(timer)
   }, [])
 
   const regions = useMemo(() => Array.from(
@@ -968,7 +970,7 @@ export default function ScheduleBlocksView({
                         className={block.pending_approval_count ? 'schedule-block-approvals-pending' : ''}
                         onClick={() => openApprovals(block)}
                       >
-                        Approvals{block.pending_approval_count ? ` (${block.pending_approval_count})` : ''}
+                        Trade &amp; pickup approvals{block.pending_approval_count ? ` (${block.pending_approval_count})` : ''}
                       </button>
                     )}
                     {block.can_manage_build_workspace && (block.build_status === 'PRE_BUILD' || block.build_status === 'BUILD') && (
@@ -1216,7 +1218,7 @@ export default function ScheduleBlocksView({
                       }
                     }}
                   >
-                    Approvals{openedBlock.pending_approval_count ? ` (${openedBlock.pending_approval_count})` : ''}
+                    Trade &amp; pickup approvals{openedBlock.pending_approval_count ? ` (${openedBlock.pending_approval_count})` : ''}
                   </button>
                 )}
               </div>
@@ -1322,7 +1324,10 @@ export default function ScheduleBlocksView({
                 />
               )}
               {activeModalTab === 'approvals' && openedBlock && (
-                <ScheduleBlockApprovalsView blockId={openedBlock.id} onChanged={() => void fetchBlocks()} />
+                <ScheduleBlockApprovalsView blockId={openedBlock.id} onChanged={(pendingCount) => {
+                  setBlocks((current) => current.map((block) => block.id === openedBlock.id
+                    ? { ...block, pending_approval_count: pendingCount } : block))
+                }} />
               )}
             </div>
             <div className="shift-modal-actions">

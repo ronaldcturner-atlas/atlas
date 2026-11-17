@@ -45,7 +45,8 @@ def process_one(*, simulate=False):
         if not message.delivery_payload:
             message.delivery_payload = current_payload
             message.identity_snapshot = {'from': current_payload['from'], 'subject': current_payload['subject'],
-                'product_name': config.product_name, 'application_url': config.application_url, 'template_version': 1}
+                'product_name': config.product_name, 'application_url': config.application_url,
+                'template_version': 2 if message.event.payload.get('content') or message.event.payload.get('recipient_content') else 1}
         # Immutable payload + stable key cover ambiguous acceptance and worker crashes.
         message.status, message.lease_until = 'SENDING', now + timedelta(minutes=2)
         message.attempt_count += 1

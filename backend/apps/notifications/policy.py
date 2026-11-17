@@ -47,6 +47,8 @@ def eligible(user, domain):
 def blocked(message, *, now=None, check_runtime=True):
     event = message.event
     now = now or timezone.now()
+    if event.kind == 'requests_closed':
+        return 'notification_type_retired'
     if not event.notify:
         return 'scheduler_do_not_send'
     if event.expires_at <= now:

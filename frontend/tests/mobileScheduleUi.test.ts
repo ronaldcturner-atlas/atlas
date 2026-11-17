@@ -158,7 +158,7 @@ describe('mobile published schedule actions', () => {
   })
 
   it('manages trade requests using backend action flags and endpoints', () => {
-    expect(mobileSource).toContain("fetch(`${API_BASE}/shift-trades/`, { credentials: 'include', cache: 'no-store' })")
+    expect(mobileSource).toContain("fetch(personalTradeUrl(API_BASE, window.location.search), { credentials: 'include', cache: 'no-store' })")
     expect(mobileSource).toContain('shift-trades/mark-seen/')
     expect(mobileSource).toContain('shift-trades/${tradeId}/${action}/')
     expect(mobileSource).toContain('trade.can_accept')

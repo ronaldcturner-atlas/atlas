@@ -2291,3 +2291,5 @@ select option {
 @media (max-width: 720px) {
   .schedule-block-approval-card { align-items: stretch; flex-direction: column; }
 }
+
+.notification-linked-request { outline: 2px solid #7c3aed; outline-offset: 2px; }

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { API_BASE } from '../api'
+import { notificationDate, personalTradeUrl } from '../utils/notificationLinks'
 import { calendarYearOptions, isVisibleInAvailableShifts, pendingTradeHighlights, shiftHasStarted, tradeRequestAttention } from '../utils/regressionRules'
 
 type APIShift = {
@@ -130,6 +131,7 @@ function domainRibbonColor(domain: Pick<DomainOption, 'name'>, fallbackIndex: nu
 
 type Trade = {
   id: number
+  open_shift?: { date: string; facility: string } | null
   trade_type: 'PICKUP' | 'TRADE'
   status_display: string
   status: 'PENDING_RECIPIENT' | 'PENDING_SCHEDULER' | 'DECLINED' | 'APPROVED' | 'CANCELLED' | 'EXPIRED'
@@ -225,11 +227,15 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
   const { user } = useAuth()
   const navigate = useNavigate()
   const today = new Date()
+  const initialDate = notificationDate(window.location.search) ?? today
+  const linkedDomainId = Number(new URLSearchParams(window.location.search).get('domain'))
+  const linkedDomainApplied = useRef(false)
+  const linkedShiftOpened = useRef(false)
   const physicianFilterRef = useRef<HTMLDetailsElement>(null)
   const domainFilterRef = useRef<HTMLDetailsElement>(null)
 
   // viewDate represents the first day of the currently displayed month
-  const [viewDate, setViewDate] = useState<Date>(new Date(today.getFullYear(), today.getMonth(), 1))
+  const [viewDate, setViewDate] = useState<Date>(new Date(initialDate.getFullYear(), initialDate.getMonth(), 1))
   const [selectedShift, setSelectedShift] = useState<Shift | null>(null)
   const [allShifts, setAllShifts] = useState<APIShift[]>([])
   const [domains, setDomains] = useState<DomainOption[]>([])
@@ -249,7 +255,7 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
     }
   })
   const [physicians, setPhysicians] = useState<PhysicianOption[]>([])
-  const [selectedPhysicianIds, setSelectedPhysicianIds] = useState<number[]>([])
+  const [selectedPhysicianIds, setSelectedPhysicianIds] = useState<number[]>(() => new URLSearchParams(window.location.search).get('schedule') === 'mine' && user?.physician_id ? [user.physician_id] : [])
   const [showAvailableShifts, setShowAvailableShifts] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -309,7 +315,7 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
         const [shiftsResponse, physiciansResponse, tradesResponse, policyResponse, commentsResponse, domainsResponse, requestBlocksResponse, facilitiesResponse] = await Promise.all([
           fetch(`${API_BASE}/published-schedule/`, { credentials: 'include', cache: 'no-store' }),
           fetch(`${API_BASE}/physicians/`, { credentials: 'include' }),
-          fetch(`${API_BASE}/shift-trades/`, { credentials: 'include', cache: 'no-store' }),
+          fetch(personalTradeUrl(API_BASE, window.location.search), { credentials: 'include', cache: 'no-store' }),
           fetch(`${API_BASE}/shift-trade-policy/`, { credentials: 'include' }),
           fetch(`${API_BASE}/published-schedule-comments/`, { credentials: 'include' }),
           fetch(`${API_BASE}/domains/?active=true&accessible=true`, { credentials: 'include' }),
@@ -386,6 +392,15 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
 
   useEffect(() => {
     if (!domains.length) return
+    if (!linkedDomainApplied.current && linkedDomainId) {
+      linkedDomainApplied.current = true
+      const linkedDomain = domains.find((domain) => domain.id === linkedDomainId)
+      if (linkedDomain) {
+        setSelectedRegionId(linkedDomain.region)
+        setSelectedDomainIds([linkedDomain.id])
+        return
+      }
+    }
     const nextRegionId = regions.some((region) => region.id === selectedRegionId)
       ? selectedRegionId
       : regions[0]?.id ?? null
@@ -688,6 +703,16 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
     }
   })
 
+  useEffect(() => {
+    const instanceId = Number(new URLSearchParams(window.location.search).get('shift'))
+    if (!instanceId || linkedShiftOpened.current) return
+    const shift = Object.values(shifts).flat().find((item) => item.instanceId === instanceId && item.physicianId === user?.physician_id)
+    if (shift) {
+      linkedShiftOpened.current = true
+      setSelectedShift(shift)
+    }
+  }, [allShifts, selectedDomainIds, selectedPhysicianIds, user?.physician_id])
+
   Object.values(shifts).forEach((dayShifts) => {
     dayShifts.sort((left, right) => {
       const facilityComparison = left.facilityOrder - right.facilityOrder
@@ -891,7 +916,7 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
       if (!response.ok) throw new Error(data.detail ?? 'Unable to complete that action.')
       const [scheduleResponse, tradesResponse] = await Promise.all([
         fetch(`${API_BASE}/published-schedule/`, { credentials: 'include', cache: 'no-store' }),
-        fetch(`${API_BASE}/shift-trades/`, { credentials: 'include', cache: 'no-store' }),
+        fetch(personalTradeUrl(API_BASE, window.location.search), { credentials: 'include', cache: 'no-store' }),
       ])
       if (!scheduleResponse.ok) throw new Error('The action completed, but the updated schedule could not be loaded.')
       setAllShifts(await scheduleResponse.json())
@@ -1687,7 +1712,7 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
               {trades.map((trade) => (
                 <div className="trade-request-card" key={trade.id}>
                   <strong>{trade.trade_type === 'PICKUP' ? 'Pickup' : 'Trade'} · {trade.status_display}</strong>
-                  <span>{trade.offered_assignment.date} · {trade.offered_assignment.facility} · {trade.offered_assignment.physician_name}</span>
+                  <span>{trade.offered_assignment?.date ?? trade.open_shift?.date} · {trade.offered_assignment?.facility ?? trade.open_shift?.facility} · {trade.offered_assignment?.physician_name ?? 'Open shift'}</span>
                   {trade.requested_assignment && <span>For {trade.requested_assignment.date} · {trade.requested_assignment.facility} · {trade.requested_assignment.physician_name}</span>}
                   {trade.note && <span className="trade-request-note">{trade.note}</span>}
                   <div>{trade.can_accept && <><button onClick={() => mutate(`shift-trades/${trade.id}/accept/`, {})}>Accept</button><button onClick={() => mutate(`shift-trades/${trade.id}/decline/`, {})}>Decline</button></>}{trade.can_review && <><button onClick={() => mutate(`shift-trades/${trade.id}/approve/`, {})}>Approve</button><button onClick={() => mutate(`shift-trades/${trade.id}/reject/`, {})}>Reject</button></>}{trade.can_cancel && <button onClick={() => mutate(`shift-trades/${trade.id}/cancel/`, {})}>Cancel</button>}</div>

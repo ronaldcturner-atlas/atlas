@@ -8,7 +8,7 @@ from datetime import timedelta
 from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from apps.domains.models import Domain, DomainMembership, OrganizationMembership
 from .models import (AddressSuppression, BetaApproval, DomainNotificationSettings,
@@ -316,3 +316,158 @@ class ActivationSafetyTests(NotificationTests):
         self.approve(); message = self.message('old')
         self.config.activated_at = timezone.now(); self.config.save()
         self.assertEqual(blocked(message), 'before_activation')
+
+class ApprovedTemplateTests(TestCase):
+    setUp = WorkflowNotificationTests.setUp
+
+    def test_pickup_approval_copy_and_recipient_paths(self):
+        from apps.scheduling.models import ShiftPosting, ShiftTradePolicy
+        from .events import collect_trades
+        from .rendering import render
+        f = self.f
+        ShiftPosting.objects.create(assignment=f.assignment, posted_by=f.owner_user, mode="PICKUP")
+        ShiftTradePolicy.objects.update_or_create(pk=1, defaults={"require_scheduler_approval": True})
+        self.client.force_authenticate(f.requester_user)
+        response = self.client.post("/api/shift-trades/", {"target_assignment_id": f.assignment.pk}, format="json")
+        self.client.force_authenticate(f.scheduler_user)
+        self.assertEqual(self.client.post(f"/api/shift-trades/{response.json()['id']}/approve/", {}, format="json").status_code, 200)
+        collect_trades()
+        event = NotificationEvent.objects.get(kind="trade_approved_assignment_changed")
+        materialize(event)
+        incoming = render(event.messages.get(recipient=f.requester_user))
+        outgoing = render(event.messages.get(recipient=f.owner_user))
+        self.assertIn("Pickup approved — shift added to your schedule", incoming["subject"])
+        self.assertIn("Pickup approved — shift removed from your schedule", outgoing["subject"])
+        self.assertIn("You are now assigned to", incoming["text"])
+        self.assertNotIn("You are no longer assigned to", incoming["text"])
+        self.assertIn("You are no longer assigned to", outgoing["text"])
+        self.assertIn("schedule=mine", incoming["text"])
+        self.assertIn("View your schedule</a>", incoming["html"])
+
+    def test_assignment_transfer_copy_is_personal_and_escaped(self):
+        from .rendering import render
+        f = self.f
+        f.facility.name = "<script>Hospital</script>"
+        f.facility.save()
+        self.client.force_authenticate(f.scheduler_user)
+        response = self.client.post(f"/api/schedule-assignments/{f.assignment.pk}/reassign/",
+            {"physician_id": f.requester.pk, "notify": True, "urgent": True}, format="json")
+        self.assertEqual(response.status_code, 200)
+        event = NotificationEvent.objects.get(kind="assignment_changed")
+        materialize(event)
+        incoming = render(event.messages.get(recipient=f.requester_user))
+        outgoing = render(event.messages.get(recipient=f.owner_user))
+        self.assertIn("URGENT - ATLAS: Published assignment changed — shift added", incoming["subject"])
+        self.assertIn("You are now assigned to", incoming["text"])
+        self.assertNotIn("You are no longer assigned to", incoming["text"])
+        self.assertIn("You are no longer assigned to", outgoing["text"])
+        self.assertIn("&lt;script&gt;", incoming["html"])
+        self.assertNotIn("<script>", incoming["html"])
+        self.assertIn("View your updated shift</a>", incoming["html"])
+
+    def test_natural_window_closure_never_creates_a_closure_event(self):
+        from .events import collect_windows
+        from .models import RequestWindowState
+        f = self.f
+        now = timezone.now()
+        f.block.build_status = "BUILD"
+        f.block.request_open_datetime = now - timedelta(days=2)
+        f.block.request_close_datetime = now + timedelta(days=4)
+        f.block.save()
+        collect_windows(now=now)
+        collect_windows(now=f.block.request_close_datetime + timedelta(seconds=1))
+        self.assertTrue(RequestWindowState.objects.get(block=f.block).closed)
+        self.assertFalse(NotificationEvent.objects.filter(kind="requests_closed").exists())
+        self.assertFalse(NotificationEvent.objects.filter(kind="request_deadline_changed").exists())
+
+    def test_request_reminders_have_approved_subjects_and_block_links(self):
+        from .events import collect_windows
+        f = self.f
+        now = timezone.now()
+        f.block.build_status = "BUILD"
+        f.block.request_open_datetime = now - timedelta(days=2)
+        f.block.request_close_datetime = now + timedelta(days=3)
+        f.block.save()
+        collect_windows(now=now)
+        event = NotificationEvent.objects.get(kind="requests_reminder")
+        self.assertIn("Schedule requests close in 3 days", event.payload["content"]["subject"])
+        self.assertEqual(event.payload["content"]["path"], f"/schedule-blocks/{f.block.pk}/requests")
+        collect_windows(now=f.block.request_close_datetime - timedelta(days=1))
+        self.assertTrue(NotificationEvent.objects.filter(
+            kind="requests_reminder", payload__content__subject__icontains="close tomorrow").exists())
+
+    def test_linked_personal_request_keeps_the_existing_access_filter(self):
+        from apps.scheduling.models import ShiftTrade
+        f = self.f
+        trade = ShiftTrade.objects.create(domain=f.domain, offered_assignment=f.assignment,
+            requester=f.requester, recipient=f.owner, trade_type="PICKUP", status="PENDING_SCHEDULER")
+        self.client.force_authenticate(f.requester_user)
+        response = self.client.get(f"/api/shift-trades/?trade_id={trade.pk}")
+        self.assertEqual([item["id"] for item in response.json()], [trade.pk])
+        self.client.force_authenticate(f.scheduler_user)
+        self.assertEqual(self.client.get(f"/api/shift-trades/?trade_id={trade.pk}").json(), [])
+        self.assertEqual(self.client.get("/api/shift-trades/?trade_id=invalid").status_code, 400)
+
+    def test_legacy_closed_events_are_suppressed_before_provider_access(self):
+        event = record_event(key="legacy/closed", kind="requests_closed", domain=self.f.domain,
+            recipients=[self.f.owner_user.pk], payload={"title": "Requests closed"})
+        materialize(event)
+        message = event.messages.get()
+        self.assertEqual(message.status, "SUPPRESSED")
+        self.assertEqual(message.reason, "notification_type_retired")
+
+class TradeTemplateCopyTests(SimpleTestCase):
+    def setUp(self):
+        from types import SimpleNamespace as Row
+        from datetime import date, datetime
+        from zoneinfo import ZoneInfo
+        def instance(day, hour, key):
+            return Row(pk=key, date=date(2026, 12, day), facility=Row(name="Harbor Hospital", timezone="America/New_York"),
+                schedule_version=Row(domain_id=7), schedule_block_id=9,
+                start_datetime=datetime(2026, 12, day, hour, tzinfo=ZoneInfo("America/New_York")),
+                end_datetime=datetime(2026, 12, day, hour+8, tzinfo=ZoneInfo("America/New_York")))
+        self.trade = Row(pk=33, trade_type="TRADE", status="PENDING_RECIPIENT", reviewed_at=None,
+            requester=Row(user_id=1, display_name="Dr. Jordan Lee"), recipient=Row(user_id=2, display_name="Dr. Taylor Morgan"),
+            recipient_id=2, offered_assignment_id=20, requested_assignment_id=21, open_shift_instance_id=None,
+            open_shift_instance=None, offered_assignment=Row(shift_instance=instance(8,7,20)),
+            requested_assignment=Row(shift_instance=instance(10,15,21)))
+
+    def test_proposal_identifies_target_and_offered_shifts(self):
+        from .templates import trade_content
+        item = trade_content(self.trade)["2"]
+        self.assertEqual(item["subject"], "Trade proposed for your shift")
+        self.assertIn("Dr. Jordan Lee proposed a trade for your shift.", item["body"])
+        self.assertIn("Tuesday, December 8, 2026", item["body"])
+        self.assertIn("Thursday, December 10, 2026", item["body"])
+        self.assertIn("trade_id=33", item["path"])
+
+    def test_approval_and_scheduler_denial_have_correct_destinations(self):
+        from .templates import trade_content
+        self.trade.status = "PENDING_SCHEDULER"
+        item = trade_content(self.trade)
+        self.assertEqual(item["button"], "Review trade")
+        self.assertEqual(item["path"], "/schedule-blocks/9/approvals?trade_id=33")
+        self.trade.status = "DECLINED"
+        self.trade.reviewed_at = timezone.now()
+        self.assertEqual(trade_content(self.trade)["subject"], "Trade denied by the scheduler")
+        self.trade.reviewed_at = None
+        self.assertEqual(trade_content(self.trade)["subject"], "Your trade proposal was declined")
+
+    def test_approved_trade_has_inverse_assignment_descriptions(self):
+        from .templates import trade_content
+        self.trade.status = "APPROVED"
+        items = trade_content(self.trade)
+        self.assertIn("Tuesday, December 8", items["1"]["body"].split("You are no longer assigned to")[0])
+        self.assertIn("Thursday, December 10", items["2"]["body"].split("You are no longer assigned to")[0])
+        self.assertIn("date=2026-12-08", items["1"]["path"])
+        self.assertIn("date=2026-12-10", items["2"]["path"])
+
+    def test_urgent_time_change_shows_both_times(self):
+        from .templates import assignment_content, shift_snapshot
+        row = {**shift_snapshot(self.trade.offered_assignment.shift_instance), "user": 1, "name": "Dr. Jordan Lee"}
+        changed = {**row, "start": "2026-12-08T06:00:00-05:00", "end": "2026-12-08T14:00:00-05:00"}
+        item = assignment_content({"20": row}, {"20": changed}, [1], True)["1"]
+        self.assertEqual(item["subject"], "Your published shift time has changed")
+        self.assertIn("6:00 AM", item["body"])
+        self.assertIn("7:00 AM", item["body"])
+        self.assertIn("Previous shift time", item["body"])

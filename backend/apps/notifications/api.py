@@ -72,7 +72,7 @@ def settings_view(request):
         'sender_email': config.sender_email, 'application_url': config.application_url,
         'beta_label': config.beta_label, 'logo_url': config.logo_url, 'support_url': config.support_url, 'footer_text': config.footer_text,
         'domains': [{'id': d.pk, 'name': f'{d.region.name} / {d.name}'} for d in manageable],
-        'required_categories': ['Trade proposals for your shift', 'Trade and pickup outcomes', 'Published assignment changes when the scheduler selects Send', 'Schedule request windows and reminders', 'Authorized Urgent shift changes'],
+        'required_categories': ['Trade proposals for your shift', 'Trade and pickup outcomes', 'Published assignment changes when the scheduler selects Send', 'Schedule request opening and reminders', 'Authorized Urgent shift changes'],
         'all_users_approved': settings.ATLAS_EMAIL_ALL_USERS_APPROVED})
 
 

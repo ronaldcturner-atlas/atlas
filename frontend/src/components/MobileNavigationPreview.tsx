@@ -1,6 +1,7 @@
 import React from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { API_BASE } from '../api'
+import { notificationDate, personalTradeUrl } from '../utils/notificationLinks'
 import { shiftHasStarted } from '../utils/regressionRules'
 import './MobileNavigationPreview.css'
 
@@ -72,6 +73,7 @@ type TradeOption = TradeOfferOption & { physicianId: number; physicianName: stri
 type MobileTradeAssignment = { id: number; physician_name: string; date: string; facility: string; start_time: string; end_time: string }
 type MobileTradeRequest = {
   id: number
+  open_shift?: { date: string; facility: string } | null
   trade_type: 'PICKUP' | 'TRADE'
   status: string
   status_display: string
@@ -243,14 +245,17 @@ function PreviewShiftList({ date, shifts, label = 'Selected date', onSelect, cur
 
 export default function MobileNavigationPreview() {
   const { user, logout } = useAuth()
+  const linkedDate = notificationDate(window.location.search)
+  const linkedDomainApplied = React.useRef(false)
+  const linkedShiftOpened = React.useRef(false)
   const [activePage, setActivePage] = React.useState<PreviewPage>(() => (
-    (window.localStorage.getItem('atlas.mobile-preview.page') as PreviewPage) || 'schedule'
+    new URLSearchParams(window.location.search).has('trade_requests') || linkedDate ? 'schedule' : (window.localStorage.getItem('atlas.mobile-preview.page') as PreviewPage) || 'schedule'
   ))
   const [display, setDisplay] = React.useState<ScheduleDisplay>(() => (
     (window.localStorage.getItem('atlas.mobile-preview.display') as ScheduleDisplay) || 'month'
   ))
   const [listScheduleScope, setListScheduleScope] = React.useState<ListScheduleScope>(() => (
-    (window.localStorage.getItem('atlas.mobile-preview.list-scope') as ListScheduleScope) || 'group'
+    new URLSearchParams(window.location.search).get('schedule') === 'mine' ? 'mine' : (window.localStorage.getItem('atlas.mobile-preview.list-scope') as ListScheduleScope) || 'group'
   ))
   const [showMore, setShowMore] = React.useState(false)
   const [showScope, setShowScope] = React.useState(false)
@@ -352,11 +357,13 @@ export default function MobileNavigationPreview() {
   ))
   const applyingPwaUpdateRef = React.useRef(false)
   const [viewDate, setViewDate] = React.useState(() => {
+    if (linkedDate) return new Date(linkedDate.getFullYear(), linkedDate.getMonth(), 1)
     const stored = window.localStorage.getItem('atlas.mobile-preview.month')
     const parsed = stored ? new Date(`${stored}-01T12:00:00`) : new Date()
     return Number.isNaN(parsed.getTime()) ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : new Date(parsed.getFullYear(), parsed.getMonth(), 1)
   })
   const [selectedDay, setSelectedDay] = React.useState(() => {
+    if (linkedDate) return linkedDate.getDate()
     const stored = Number(window.localStorage.getItem('atlas.mobile-preview.day'))
     return Number.isInteger(stored) && stored >= 1 && stored <= 31 ? stored : new Date().getDate()
   })
@@ -397,7 +404,7 @@ export default function MobileNavigationPreview() {
   const loadTradeRequests = React.useCallback(async () => {
     setIsLoadingTradeRequests(true)
     try {
-      const response = await fetch(`${API_BASE}/shift-trades/`, { credentials: 'include', cache: 'no-store' })
+      const response = await fetch(personalTradeUrl(API_BASE, window.location.search), { credentials: 'include', cache: 'no-store' })
       const data = await response.json().catch(() => [])
       if (!response.ok || !Array.isArray(data)) throw new Error('Trade requests could not be loaded.')
       setTradeRequests(data)
@@ -598,6 +605,16 @@ export default function MobileNavigationPreview() {
 
   React.useEffect(() => {
     if (!effectiveDomains.length) return
+    const linkedDomainId = Number(new URLSearchParams(window.location.search).get('domain'))
+    if (!linkedDomainApplied.current && linkedDomainId) {
+      linkedDomainApplied.current = true
+      const linkedDomain = effectiveDomains.find((domain) => domain.id === linkedDomainId)
+      if (linkedDomain) {
+        setSelectedRegionId(linkedDomain.region)
+        setSelectedDomainIds([linkedDomain.id])
+        return
+      }
+    }
     const validRegion = regions.some((region) => region.id === selectedRegionId)
     const nextRegionId = validRegion && selectedRegionId != null ? selectedRegionId : regions[0].id
     if (nextRegionId !== selectedRegionId) setSelectedRegionId(nextRegionId)
@@ -702,6 +719,16 @@ export default function MobileNavigationPreview() {
     result[shift.date] = [...(result[shift.date] || []), previewShift]
     return result
   }, {})
+  React.useEffect(() => {
+    const instanceId = Number(new URLSearchParams(window.location.search).get('shift'))
+    if (!instanceId || !linkedDate || linkedShiftOpened.current) return
+    const shift = (liveShiftsByDate[dateKey(linkedDate)] ?? []).find((item) => item.instanceId === instanceId && item.isMine)
+    if (shift) {
+      linkedShiftOpened.current = true
+      setSelectedShift({ ...shift, date: linkedDate })
+    }
+  }, [apiShifts, selectedDomainIds, user?.physician_id])
+
   const shiftsForDate = (date: Date) => liveShiftsByDate[dateKey(date)] || []
   const datesWithMyShifts = listDates.filter((date) => shiftsForDate(date).some((shift) => shift.isMine))
   const visibleListDates = listScheduleScope === 'mine' ? datesWithMyShifts : listDates
@@ -787,7 +814,7 @@ export default function MobileNavigationPreview() {
     if (display !== 'list') return
     programmaticScrollRef.current = true
     const content = contentRef.current
-    const targetDate = listScheduleScope === 'mine' && nextOwnShiftDate ? nextOwnShiftDate : new Date(`${activeListDate}T12:00:00`)
+    const targetDate = linkedDate ?? (listScheduleScope === 'mine' && nextOwnShiftDate ? nextOwnShiftDate : new Date(`${activeListDate}T12:00:00`))
     const targetKey = dateKey(targetDate)
     if (targetKey !== activeListDate) setActiveListDate(targetKey)
     if (listScheduleScope === 'mine') {
@@ -2036,7 +2063,7 @@ export default function MobileNavigationPreview() {
                 return (
                   <article className={`mobile-trade-card${trade.is_unseen ? ' unseen' : ''}`} key={trade.id}>
                     <header><strong>{trade.trade_type === 'PICKUP' ? 'Pickup' : 'Trade'}</strong><span>{trade.status_display}</span></header>
-                    <div><span>{trade.offered_assignment.date} · {trade.offered_assignment.facility}</span><strong>{trade.offered_assignment.physician_name}</strong></div>
+                    <div><span>{trade.offered_assignment?.date ?? trade.open_shift?.date} · {trade.offered_assignment?.facility ?? trade.open_shift?.facility}</span><strong>{trade.offered_assignment?.physician_name ?? 'Open shift'}</strong></div>
                     {trade.requested_assignment && <div><span>For {trade.requested_assignment.date} · {trade.requested_assignment.facility}</span><strong>{trade.requested_assignment.physician_name}</strong></div>}
                     {trade.note && <p>{trade.note}</p>}
                     {(trade.can_accept || trade.can_cancel || trade.can_review) && <footer>

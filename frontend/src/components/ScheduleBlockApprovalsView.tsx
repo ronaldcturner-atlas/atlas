@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { API_BASE } from '../api'
 
 type AssignmentSummary = {
@@ -25,7 +25,7 @@ type Approval = {
 
 type ScheduleBlockApprovalsViewProps = {
   blockId: number
-  onChanged?: () => void
+  onChanged?: (pendingCount: number) => void
 }
 
 function shiftLabel(assignment: AssignmentSummary | null) {
@@ -36,6 +36,11 @@ function shiftLabel(assignment: AssignmentSummary | null) {
 }
 
 export default function ScheduleBlockApprovalsView({ blockId, onChanged }: ScheduleBlockApprovalsViewProps) {
+  const onChangedRef = useRef(onChanged)
+  onChangedRef.current = onChanged
+  const currentBlock = useRef(blockId)
+  currentBlock.current = blockId
+  const linkedTradeId = Number(new URLSearchParams(window.location.search).get('trade_id'))
   const [approvals, setApprovals] = useState<Approval[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [actingId, setActingId] = useState<number | null>(null)
@@ -43,7 +48,7 @@ export default function ScheduleBlockApprovalsView({ blockId, onChanged }: Sched
 
   const loadApprovals = useCallback(async () => {
     try {
-      setIsLoading(true)
+      // Keep the current list visible while refreshing decisions.
       setError(null)
       const response = await fetch(`${API_BASE}/schedule-blocks/${blockId}/approvals/`, {
         credentials: 'include',
@@ -51,17 +56,28 @@ export default function ScheduleBlockApprovalsView({ blockId, onChanged }: Sched
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.detail ?? 'Unable to load approvals.')
+      if (currentBlock.current !== blockId) return
       setApprovals(data.approvals ?? [])
+      onChangedRef.current?.((data.approvals ?? []).length)
     } catch (loadError) {
+      if (currentBlock.current !== blockId) return
       setError(loadError instanceof Error ? loadError.message : 'Unable to load approvals.')
     } finally {
-      setIsLoading(false)
+      if (currentBlock.current === blockId) setIsLoading(false)
     }
   }, [blockId])
 
   useEffect(() => {
+    setIsLoading(true)
+    setApprovals([])
     void loadApprovals()
+    const timer = window.setInterval(() => void loadApprovals(), 30_000)
+    return () => window.clearInterval(timer)
   }, [loadApprovals])
+
+  useEffect(() => {
+    if (!isLoading && linkedTradeId) document.getElementById(`approval-${linkedTradeId}`)?.scrollIntoView({ block: 'center' })
+  }, [isLoading, linkedTradeId])
 
   const decide = async (approval: Approval, action: 'approve' | 'reject', force = false) => {
     try {
@@ -85,7 +101,6 @@ export default function ScheduleBlockApprovalsView({ blockId, onChanged }: Sched
       }
       if (!response.ok) throw new Error(data.detail ?? `Unable to ${action} this request.`)
       await loadApprovals()
-      onChanged?.()
     } catch (actionError) {
       setError(actionError instanceof Error ? actionError.message : `Unable to ${action} this request.`)
     } finally {
@@ -102,7 +117,7 @@ export default function ScheduleBlockApprovalsView({ blockId, onChanged }: Sched
       {approvals.map((approval) => {
         const requestedShift = approval.open_shift ?? approval.offered_assignment
         return (
-          <article className="schedule-block-approval-card" key={approval.id}>
+          <article className={`schedule-block-approval-card${linkedTradeId === approval.id ? ' notification-linked-request' : ''}`} id={`approval-${approval.id}`} key={approval.id}>
             <div className="schedule-block-approval-summary">
               <strong>{approval.trade_type === 'PICKUP' ? 'Pickup request' : 'Trade request'}</strong>
               <span><b>{approval.requester_name}</b> requests {shiftLabel(requestedShift)}</span>
@@ -111,7 +126,7 @@ export default function ScheduleBlockApprovalsView({ blockId, onChanged }: Sched
             </div>
             <div className="schedule-block-approval-actions">
               <button type="button" disabled={actingId === approval.id} onClick={() => void decide(approval, 'approve')}>Approve</button>
-              <button type="button" className="secondary" disabled={actingId === approval.id} onClick={() => void decide(approval, 'reject')}>Reject</button>
+              <button type="button" className="secondary" disabled={actingId === approval.id} onClick={() => void decide(approval, 'reject')}>Deny</button>
             </div>
           </article>
         )

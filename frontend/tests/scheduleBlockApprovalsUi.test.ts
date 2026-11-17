@@ -34,7 +34,7 @@ describe('Schedule Block approvals', () => {
   it('shows a permission-based tab with a live pending count', () => {
     expect(scheduleBlocksSource).toContain('openedBlock?.can_approve_trades')
     expect(scheduleBlocksSource).toContain('openedBlock.pending_approval_count')
-    expect(scheduleBlocksSource).toContain('Approvals{openedBlock.pending_approval_count')
+    expect(scheduleBlocksSource).toContain('Trade &amp; pickup approvals{openedBlock.pending_approval_count')
     expect(scheduleBlocksSource).toContain("' has-pending'")
   })
 

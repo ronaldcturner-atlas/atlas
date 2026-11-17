@@ -10,6 +10,7 @@ from apps.domains.permissions import has_permission
 from apps.scheduling.models import ContractUserAssignment, ScheduleBlock, ShiftTrade
 from .models import DomainNotificationSettings, NotificationControl, NotificationEvent, NotificationMessage, RequestWindowState
 from .service import record_event
+from .templates import trade_content, window_content
 
 
 def approvers(domain):
@@ -105,9 +106,12 @@ def collect_trades():
                 starts.append(trade.open_shift_instance.start_datetime)
             if starts:
                 expires = min(starts)
+        has_target = trade.open_shift_instance_id or trade.offered_assignment_id
+        copy = trade_content(trade) if has_target and (trade.trade_type == 'PICKUP' or trade.requested_assignment_id) else {}
+        template_payload = {'content': copy} if trade.status == 'PENDING_SCHEDULER' or trade.status == 'DECLINED' else {'recipient_content': copy}
         record_event(key=f'trade/{trade.pk}/{trade.status}', kind=kind, domain=trade.domain,
             recipients=recipients, payload={'title': title, 'recipient_descriptions': recipient_descriptions,
-            'description': description, 'path': path}, expires_at=expires,
+            'description': description, 'path': path, **template_payload}, expires_at=expires,
             source_type='trade', source_id=trade.pk, required_status=trade.status if pending else '', occurred_at=trade.updated_at)
 
 
@@ -155,7 +159,8 @@ def collect_windows(*, now=None):
                         domain=block.domain, recipients=[user_id], source_type='block_open', source_id=block.pk,
                         expires_at=block.request_close_datetime,
                         payload={'title': 'Requests reopened' if state.generation > 1 else 'Requests are open',
-                            'description': f'{block.generated_name}. Deadline: {deadline:%Y-%m-%d %H:%M %Z}.', 'path': f'/schedule-blocks/{block.pk}/requests'})
+                            'description': f'{block.generated_name}. Deadline: {deadline:%Y-%m-%d %H:%M %Z}.', 'path': f'/schedule-blocks/{block.pk}/requests',
+                            **({'content': window_content(block, deadline, zone)} if state.generation == 1 else {})})
                 for days in (3, 1):
                     prefix = f'window/{block.pk}/{state.generation}/reminder/{days}/'
                     if state.deadline != block.request_close_datetime:
@@ -170,12 +175,8 @@ def collect_windows(*, now=None):
                         record_event(key=prefix + block.request_close_datetime.isoformat(), kind='requests_reminder',
                             domain=block.domain, recipients=recipients, source_type='block_open', source_id=block.pk,
                             expires_at=block.request_close_datetime,
-                            payload={'title': f'Requests close in {days} day(s)', 'description': f'{block.generated_name}. Deadline: {deadline:%Y-%m-%d %H:%M %Z}.', 'path': f'/schedule-blocks/{block.pk}/requests'})
+                            payload={'title': f'Requests close in {days} day(s)', 'description': f'{block.generated_name}. Deadline: {deadline:%Y-%m-%d %H:%M %Z}.', 'path': f'/schedule-blocks/{block.pk}/requests', 'content': window_content(block, deadline, zone, days)})
             elif now >= block.request_close_datetime and state.was_open and not state.closed:
-                if not title:
-                    record_event(key=f'window/{block.pk}/{state.generation}/closed', kind='requests_closed', domain=block.domain,
-                        recipients=recipients, expires_at=block.request_close_datetime + timedelta(hours=24), source_type='block_closed', source_id=block.pk,
-                        payload={'title': 'Requests closed', 'description': f'{block.generated_name}. The request window has closed. This does not mean the schedule is finalized or published.', 'path': '/schedule-blocks'})
                 state.closed = True
             state.deadline, state.opening = block.request_close_datetime, block.request_open_datetime
             state.save()
