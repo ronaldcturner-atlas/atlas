@@ -55,7 +55,7 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
         full[-1]['effective_max_hours'] = None
         self.assertEqual(_aggregate_hour_rule_bounds(full), (Decimal('220'), Decimal('280')))
 
-    def test_overlapping_rules_drive_correct_maximum_adjustment_preview(self):
+    def test_short_block_has_no_rolling_seven_day_capacity_limit(self):
         for contract in self.contracts:
             contract.workload_settings = {'period_rules': [
                 {'period_type': period, 'units': 'HOURS', 'min_value': '0', 'max_value': '4'}
@@ -67,11 +67,11 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
         self.assertEqual(report['status'], 'maximum_infeasible')
         self.assertEqual(report['fte_adjustment_preview']['direction'], 'increase_maximum')
         self.assertEqual(report['fte_adjustment_preview']['required_adjustment_hours'], 10)
-        self.assertFalse(report['fte_adjustment_preview']['can_preview'])
-        self.assertEqual(report['fte_adjustment_preview']['proposals'], [])
-        self.assertIn(
-            'monthly or weekly Contract limits remain binding',
-            report['fte_adjustment_preview']['reason'],
+        preview = report['fte_adjustment_preview']
+        self.assertTrue(preview['can_preview'])
+        self.assertEqual(
+            sorted(row['adjustment_hours'] for row in preview['proposals']),
+            [0.0, 6.0],
         )
 
     def test_maximum_adjustment_crosses_whole_shift_capacity_in_one_pass(self):
@@ -201,7 +201,7 @@ class ExplainWorkloadFeasibilityCommandTests(TestCase):
 
         self.assertFalse(preview['can_preview'])
         self.assertEqual(preview['proposals'], [])
-        self.assertIn('monthly or weekly Contract limits remain binding', preview['reason'])
+        self.assertIn('monthly or Rolling 7 days Contract limits remain binding', preview['reason'])
 
     def test_adjustment_rebalances_shared_contract_baseline_after_membership_change(self):
         current_values = (

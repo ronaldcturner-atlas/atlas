@@ -1336,7 +1336,7 @@ class SharedRule(models.Model):
     """A reusable custom shift rule shared by multiple contracts."""
 
     class PeriodType(models.TextChoices):
-        WEEK = 'WEEK', 'Week'
+        WEEK = 'WEEK', 'Rolling 7 days'
         MONTH = 'MONTH', 'Month'
         SCHEDULE_BLOCK = 'SCHEDULE_BLOCK', 'Schedule Block'
 

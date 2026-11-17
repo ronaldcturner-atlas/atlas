@@ -4934,7 +4934,9 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             f'/api/schedule-blocks/{self.block.id}/build/versions/{version.id}/optimize/',
             data={}, format='json',
         )
-        self.assertEqual(restored_optimizer.status_code, 200)
+        self.assertEqual(
+            restored_optimizer.status_code, 200, restored_optimizer.json(),
+        )
 
     def test_view_preview_permission_allows_read_only_preview_workspace(self):
         self.block.build_status = ScheduleBlock.BuildStatus.PREVIEW
@@ -5423,8 +5425,10 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             ScheduleShiftAssignment.objects.filter(shift_instance=occupied_instance)
             .values_list('physician_id', flat=True)
         )
-        self.assertEqual(occupied_physician_ids, {placeholder.id})
-        self.assertNotIn(candidate.id, occupied_physician_ids)
+        self.assertEqual(occupied_physician_ids, {placeholder.id, candidate.id})
+        self.assertEqual(
+            len(occupied_physician_ids), occupied_instance.required_staffing,
+        )
 
     def test_manual_only_contract_drops_old_optimizer_rows_and_seeds_shift_on_requests(self):
         self.client.post(
@@ -10756,7 +10760,8 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(after_violations[0]['night_block_dates'], ['2026-07-01', '2026-07-02'])
         self.assertEqual(after_violations[0]['next_assignment']['shift_instance_id'], day_one.id)
         self.assertEqual(after_violations[0]['actual_value'], 0)
-        self.assertEqual(after_violations[0]['penalty'], 1000.0)
+        self.assertEqual(after_violations[0]['severity_shortfall'], 2)
+        self.assertEqual(after_violations[0]['penalty'], 2000.0)
         self.assertNotIn(day_two.id, after_violations[0]['shift_instance_ids'])
 
     def test_night_rules_are_evaluated_per_physician_contract(self):
@@ -11007,7 +11012,8 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(len(recovery_rows), 1)
         self.assertEqual(recovery_rows[0]['physician_id'], strict.id)
         self.assertEqual(recovery_rows[0]['contract_name'], 'Strict Recovery Contract')
-        self.assertEqual(recovery_rows[0]['penalty'], 1500.0)
+        self.assertEqual(recovery_rows[0]['severity_shortfall'], 2)
+        self.assertEqual(recovery_rows[0]['penalty'], 3000.0)
         self.assertEqual(len(report['post_night_to_non_night_recovery_violations']), 1)
 
     def test_next_night_block_recovery_uses_physician_contract(self):
@@ -11054,7 +11060,8 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(len(recovery_rows), 1)
         self.assertEqual(recovery_rows[0]['contract_name'], 'Next Block Recovery Contract')
         self.assertEqual(recovery_rows[0]['actual_value'], 2)
-        self.assertEqual(recovery_rows[0]['penalty'], 1000.0)
+        self.assertEqual(recovery_rows[0]['severity_shortfall'], 3)
+        self.assertEqual(recovery_rows[0]['penalty'], 3000.0)
         self.assertEqual(len(report['post_night_to_next_night_block_recovery_violations']), 1)
 
     def test_night_recovery_does_not_penalize_non_night_before_night_block(self):
@@ -11209,7 +11216,8 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(violations[0]['prior_night_block_dates'], ['2026-07-01'])
         self.assertEqual(violations[0]['next_night_block_dates'], ['2026-07-04'])
         self.assertEqual(violations[0]['actual_value'], 2)
-        self.assertEqual(violations[0]['penalty'], 1000.0)
+        self.assertEqual(violations[0]['severity_shortfall'], 3)
+        self.assertEqual(violations[0]['penalty'], 3000.0)
 
     def test_consecutive_nights_do_not_trigger_next_night_block_recovery(self):
         self.block.start_date = date(2026, 7, 1)
@@ -12553,7 +12561,8 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(len(violations[0]['assignment_details']), 2)
         self.assertEqual(violations[0]['configured_limit'], 10.0)
         self.assertEqual(violations[0]['actual_value'], 2.0)
-        self.assertEqual(violations[0]['penalty_amount'], 10000.0)
+        self.assertEqual(violations[0]['severity_shortfall'], 8.0)
+        self.assertEqual(violations[0]['penalty_amount'], 80000.0)
         self.assertEqual(
             payload['score_audit']['rest_rows_total'],
             payload['score_breakdown']['rest_score'],
@@ -12736,7 +12745,7 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(assigned_physician_ids, {eligible.id})
         self.assertGreater(response.json()['unfilled_shift_count'], 0)
 
-    def test_optimizer_enforces_default_minimum_rest_for_back_to_back_shifts(self):
+    def test_optimizer_scores_default_minimum_rest_for_back_to_back_shifts(self):
         day_12_template = ShiftTemplate.objects.create(
             facility=self.facility,
             start_time=time(7, 0),
@@ -12790,7 +12799,7 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertGreater(response.json()['rest_violations_blocked'], 0)
+        self.assertEqual(response.json()['rest_violations_blocked'], 0)
         day_12 = ScheduleShiftInstance.objects.get(shift_template=day_12_template)
         night_12 = ScheduleShiftInstance.objects.get(shift_template=night_12_template)
         day_physician_id = day_12.assignments.get().physician_id
@@ -12802,7 +12811,7 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             )
         )
 
-    def test_optimizer_enforces_contract_minimum_rest_after_overnight(self):
+    def test_optimizer_scores_end_time_rest_rule_after_overnight(self):
         self.day_template.active = False
         self.day_template.save(update_fields=['active'])
         afternoon_template = ShiftTemplate.objects.create(
@@ -12827,7 +12836,15 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             facilities=[self.facility],
         )
         contract = Contract.objects.get(user_assignments__physician=physician)
-        contract.workload_settings = {'min_time_off_hours': '8'}
+        contract.workload_settings = {
+            'min_time_off_hours': '4',
+            'min_time_off_penalty_weight': '10000',
+            'end_time_rest_rules': [{
+                'start_time': '00:00',
+                'end_time': '08:00',
+                'minimum_hours': '8',
+            }],
+        }
         contract.save(update_fields=['workload_settings', 'updated_at'])
 
         response = self.client.post(
@@ -12843,8 +12860,14 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             shift_template=afternoon_template
         )
         self.assertTrue(overnight_instance.assignments.exists())
-        self.assertFalse(afternoon_instance.assignments.exists())
-        self.assertGreater(response.json()['rest_violations_blocked'], 0)
+        self.assertTrue(afternoon_instance.assignments.exists())
+        self.assertEqual(
+            overnight_instance.assignments.get().physician_id,
+            afternoon_instance.assignments.get().physician_id,
+        )
+        self.assertEqual(response.json()['rest_violations_blocked'], 0)
+        self.assertEqual(response.json()['final_rest_violations'], 1)
+        self.assertEqual(response.json()['score_breakdown']['rest_score'], 30000.0)
 
     def test_optimizer_rejects_non_build_version(self):
         self.client.post(
@@ -12962,6 +12985,11 @@ class ContractApiTests(TestCase):
                 'min_time_off_hours': '12',
                 'min_time_off_penalty_weight': '30',
                 'min_time_off_hard_soft': 'SOFT',
+                'end_time_rest_rules': [{
+                    'start_time': '22:00',
+                    'end_time': '03:00',
+                    'minimum_hours': '14',
+                }],
                 'circadian_enabled': True,
                 'circadian_penalty_weight': '40',
                 'min_days_in_row': '2',
@@ -13089,6 +13117,14 @@ class ContractApiTests(TestCase):
         )
         self.assertEqual(payload['assigned_users_count'], 1)
         self.assertEqual(
+            payload['workload_settings']['end_time_rest_rules'],
+            [{
+                'start_time': '22:00',
+                'end_time': '03:00',
+                'minimum_hours': '14',
+            }],
+        )
+        self.assertEqual(
             payload['facility_settings']['rules'][0]['period_rules'][0]['min_value'],
             '4',
         )
@@ -13099,6 +13135,17 @@ class ContractApiTests(TestCase):
             'min_same_shifts_in_row_penalty_weight',
             payload['workload_settings'],
         )
+
+    def test_contract_rejects_invalid_end_time_rest_window(self):
+        payload = self._build_payload()
+        payload['workload_settings']['end_time_rest_rules'][0][
+            'end_time'
+        ] = '22:00'
+
+        response = self.client.post('/api/contracts/', data=payload, format='json')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('must be different', str(response.json()))
 
     def test_create_contract_persists_shift_group_in_a_row_rule(self):
         payload = self._build_payload()

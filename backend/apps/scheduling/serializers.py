@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.db import models
@@ -1064,6 +1064,54 @@ class ContractSerializer(serializers.ModelSerializer):
             workload_settings.pop(
                 'min_same_shifts_in_row_penalty_weight', None,
             )
+            end_time_rules = workload_settings.get('end_time_rest_rules') or []
+            if not isinstance(end_time_rules, list):
+                raise serializers.ValidationError({
+                    'workload_settings': 'End-time rest rules must be a list.',
+                })
+            for row in end_time_rules:
+                if not isinstance(row, dict):
+                    raise serializers.ValidationError({
+                        'workload_settings': 'Each end-time rest rule must be an object.',
+                    })
+                start_value = row.get('start_time')
+                end_value = row.get('end_time')
+                if start_value in (None, '') or end_value in (None, ''):
+                    raise serializers.ValidationError({
+                        'workload_settings': (
+                            'Each end-time rest rule requires a start time and end time.'
+                        ),
+                    })
+                try:
+                    start_time = time.fromisoformat(str(start_value)).replace(
+                        second=0, microsecond=0, tzinfo=None,
+                    )
+                    end_time = time.fromisoformat(str(end_value)).replace(
+                        second=0, microsecond=0, tzinfo=None,
+                    )
+                except ValueError:
+                    raise serializers.ValidationError({
+                        'workload_settings': (
+                            'End-time rest rule times must use a valid 24-hour time.'
+                        ),
+                    })
+                if start_time == end_time:
+                    raise serializers.ValidationError({
+                        'workload_settings': (
+                            'End-time rest rule start and end times must be different.'
+                        ),
+                    })
+                row['start_time'] = start_time.strftime('%H:%M')
+                row['end_time'] = end_time.strftime('%H:%M')
+                self._normalize_whole_number_fields(
+                    row, ('minimum_hours',), 'workload_settings',
+                )
+                if row.get('minimum_hours') in (None, ''):
+                    raise serializers.ValidationError({
+                        'workload_settings': (
+                            'Each end-time rest rule requires minimum hours off.'
+                        ),
+                    })
         period_field_sets = {
             'facility_settings': (
                 'min_value', 'max_value',
@@ -1261,7 +1309,7 @@ class ContractSerializer(serializers.ModelSerializer):
                         })
                     if rule.get('period_type') not in {'WEEK', 'MONTH', 'SCHEDULE_BLOCK'}:
                         raise serializers.ValidationError({
-                            'facility_settings': 'Facility rule period must be Week, Month, or Schedule Block.',
+                            'facility_settings': 'Facility rule period must be Rolling 7 days, Month, or Schedule Block.',
                         })
                     if rule.get('units') not in {'HOURS', 'SHIFTS'}:
                         raise serializers.ValidationError({

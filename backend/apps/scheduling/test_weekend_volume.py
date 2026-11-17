@@ -45,7 +45,9 @@ class WeekendVolumeTests(SimpleTestCase):
     def test_week_month_and_block_all_enforced(self):
         result = self.report([date(2026, 12, 5), date(2026, 12, 6), date(2027, 1, 2)],
                              [self.rule('WEEK'), self.rule(), self.rule('SCHEDULE_BLOCK', maximum=2)])
-        self.assertEqual(result['score'], 30)
+        # The two Dec 5-6 assignments exceed the weekly maximum in each of
+        # the five complete rolling windows that contains both dates.
+        self.assertEqual(result['score'], 70)
         self.assertEqual({x['period_type'] for x in result['violations']}, {'WEEK', 'MONTH', 'SCHEDULE_BLOCK'})
 
     def test_minimum_counts_empty_physician_month_and_rows_reconcile(self):

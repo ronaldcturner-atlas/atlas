@@ -532,7 +532,9 @@ def solve_balanced_weekend_streak_exchange(
         for instance, physician_id in movable
     }
     fixed_indexes = {
-        physician_id: optimizer._AssignmentIntervalIndex()
+        physician_id: optimizer._AssignmentIntervalIndex(
+            minimum_rest_by_physician[physician_id],
+        )
         for physician_id in cohort_ids
     }
     fixed_by_physician = defaultdict(list)
@@ -543,7 +545,13 @@ def solve_balanced_weekend_streak_exchange(
                 and (instance.id, physician_id) not in movable_pairs
             ):
                 fixed_indexes[physician_id].append(
-                    (instance.start_datetime, instance.end_datetime)
+                    (
+                        instance.start_datetime,
+                        instance.end_datetime,
+                        optimizer._required_rest_hours_after(
+                            minimum_rest_by_physician[physician_id], instance,
+                        ),
+                    )
                 )
                 fixed_by_physician[physician_id].append(instance)
 
@@ -635,8 +643,16 @@ def solve_balanced_weekend_streak_exchange(
                 right_variable = variables.get((right_slot, physician_id))
                 if left_variable is None or right_variable is None:
                     continue
-                index = optimizer._AssignmentIntervalIndex()
-                index.append((left.start_datetime, left.end_datetime))
+                index = optimizer._AssignmentIntervalIndex(
+                    minimum_rest_by_physician[physician_id],
+                )
+                index.append((
+                    left.start_datetime,
+                    left.end_datetime,
+                    optimizer._required_rest_hours_after(
+                        minimum_rest_by_physician[physician_id], left,
+                    ),
+                ))
                 if index.conflicts(
                     right,
                     minimum_rest_by_physician[physician_id],

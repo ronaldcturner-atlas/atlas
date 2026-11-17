@@ -79,6 +79,19 @@ def _aggregate_bound(value, period_type, block, unavailable_dates, bound_type):
     value = _decimal(value)
     if value is None:
         return ''
+    if period_type == 'WEEK':
+        # Rolling seven-day rules overlap, so summing every scoring window
+        # would multiply the block target. Convert the weekly rate once using
+        # the user's eligible calendar days across the block.
+        eligible = sum(
+            1
+            for offset in range((block.end_date - block.start_date).days + 1)
+            if (block.start_date + timedelta(days=offset)).isoformat() not in unavailable_dates
+        )
+        total = value * Decimal(eligible) / Decimal('7')
+        rounding = ROUND_FLOOR if bound_type == 'min' else ROUND_CEILING
+        return _clean_number(total.to_integral_value(rounding=rounding))
+
     total = Decimal('0')
     for natural_start, natural_end, overlap_start, overlap_end in _period_windows(block, period_type):
         denominator = Decimal((natural_end - natural_start).days + 1)

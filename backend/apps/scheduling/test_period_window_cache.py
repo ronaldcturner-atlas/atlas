@@ -18,8 +18,15 @@ class PeriodWindowCacheTests(SimpleTestCase):
             dates = [block.start_date + timedelta(days=i) for i in range(0, days, 3)]
             instances = [SimpleNamespace(date=d, schedule_block=block) for d in dates * 2]
             for period in ('WEEK', 'MONTH', 'SCHEDULE_BLOCK'):
-                expected = sorted({optimizer._period_contains_date(period,
-                    block.start_date, block.end_date, d) for d in dates})
+                if period == 'WEEK':
+                    expected = [
+                        (block.start_date + timedelta(days=offset),
+                         block.start_date + timedelta(days=offset + 6))
+                        for offset in range(max(0, days - 6))
+                    ]
+                else:
+                    expected = sorted({optimizer._period_contains_date(period,
+                        block.start_date, block.end_date, d) for d in dates})
                 self.assertEqual(optimizer._period_windows(instances, period), expected)
                 self.assertEqual(optimizer._period_windows(list(reversed(instances)), period), expected)
 

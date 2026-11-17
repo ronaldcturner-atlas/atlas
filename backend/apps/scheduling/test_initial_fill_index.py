@@ -8,7 +8,7 @@ from django.test import SimpleTestCase
 
 from .optimizer import (
     _AssignmentIntervalIndex, _can_assign_in_state, _intervals_for_physician,
-    _overlaps, _rest_violation,
+    _overlaps,
 )
 
 
@@ -31,7 +31,7 @@ class InitialFillIntervalIndexTests(SimpleTestCase):
                 rest = Decimal(rng.choice([0, 8, 10, 12, 24]))
                 self.assertEqual(
                     index.conflicts(candidate, rest),
-                    _overlaps(candidate, intervals) or _rest_violation(candidate, intervals, rest),
+                    _overlaps(candidate, intervals),
                 )
 
     def test_cached_intervals_match_state_scan_across_rest_and_overlap_boundaries(self):

@@ -20,7 +20,7 @@ from .optimizer import (
     _period_windows,
     _physician_display_name,
     _requests_for_shift,
-    _rest_violation,
+    _required_rest_hours_after,
     _shift_hours,
     _unique_night_period_rules,
 )
@@ -404,7 +404,7 @@ def _target_adjustment_preview(
             'proposals': [],
             'can_preview': False,
             'reason': (
-                'Block Hours cannot resolve this workload gap because monthly or weekly '
+                'Block Hours cannot resolve this workload gap because monthly or Rolling 7 days '
                 'Contract limits remain binding. Review those Contract rules before '
                 'starting another optimizer run.'
                 if has_positive_bounded_rows else
@@ -423,7 +423,7 @@ def _target_adjustment_preview(
             'proposals': [],
             'can_preview': False,
             'reason': (
-                'Block Hours cannot resolve this workload gap because monthly or weekly '
+                'Block Hours cannot resolve this workload gap because monthly or Rolling 7 days '
                 'Contract limits remain binding. Review those Contract rules before '
                 'starting another optimizer run.'
             ),
@@ -1652,12 +1652,16 @@ def _under_minimum_candidate_diagnostic(
         'already_assigned': 0,
     }
     assigned_ids = {instance.id for instance in assigned_instances}
-    assigned_intervals = [
-        (instance.start_datetime, instance.end_datetime)
-        for instance in assigned_instances
-    ]
     eligible_facility_ids = set(contract.facilities.values_list('id', flat=True))
     minimum_rest = _minimum_rest_hours(contract)
+    assigned_intervals = [
+        (
+            instance.start_datetime,
+            instance.end_datetime,
+            _required_rest_hours_after(minimum_rest, instance),
+        )
+        for instance in assigned_instances
+    ]
     night_limits = _night_limit_rows(contract, instances, assigned_instances)
     assignments_by_instance = defaultdict(list)
     for assignment in assignment_rows:
@@ -1674,8 +1678,6 @@ def _under_minimum_candidate_diagnostic(
             reasons.append('facility_ineligible')
         if _overlaps(instance, assigned_intervals):
             reasons.append('overlap')
-        elif _rest_violation(instance, assigned_intervals, minimum_rest):
-            reasons.append('rest')
 
         matching_requests = [
             request for request in _requests_for_shift(

@@ -45,8 +45,9 @@ class GeneralizationBenchmarkTests(TestCase):
                     for periods in intervals.values():
                         periods.sort()
                         for previous, following in zip(periods, periods[1:]):
-                            # These synthetic fixtures use the default ten-hour rest rule.
-                            self.assertGreaterEqual(following[0] - previous[1], timedelta(hours=10))
+                            # Actual overlap remains hard. Minimum-rest shortfalls
+                            # are now soft and belong in the saved score below.
+                            self.assertGreaterEqual(following[0] - previous[1], timedelta(0))
                     for instance in version.shift_instances.all():
                         self.assertLessEqual(counts[instance.id], instance.required_staffing)
                         self.assertEqual(instance.status, 'ASSIGNED' if counts[instance.id] ==

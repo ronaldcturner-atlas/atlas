@@ -8,6 +8,7 @@ from django.test import SimpleTestCase
 from apps.scheduling.management.commands.benchmark_v2_swap_kernel import (
     Command as SwapKernelCommand,
     _pair_validation_penalty_deltas,
+    _night_score_compact,
     _prepare_circadian_kernel,
     _prepare_shift_rule_kernel,
     _weekend_score_compact,
@@ -33,9 +34,11 @@ from apps.scheduling.optimizer_v2 import (
     V2EngineContext,
     legal_reassignment_candidates,
     internal_conflict_count_matrices,
+    internal_rest_shortfall_matrix,
     merge_assignment_rows,
     merge_physician_rows,
     published_boundary_conflict_count_matrices,
+    published_boundary_rest_shortfall_matrix,
     published_boundary_conflict_matrix,
     published_boundary_overlap_matrix,
     schedule_fingerprint,
@@ -109,6 +112,15 @@ class OptimizerRevisionTests(SimpleTestCase):
         self.assertEqual(
             require_supported_v2_revision(STABLE_V2_REVISION),
             STABLE_V2_REVISION,
+        )
+
+    def test_stable_revision_scores_circadian_candidate_deltas(self):
+        # The authoritative score always includes enabled circadian rules.
+        # Every revision that can run against current Contract data must
+        # therefore include the same component while ranking transitions.
+        self.assertIn(
+            STABLE_V2_REVISION,
+            CIRCADIAN_CANDIDATE_SCORING_V2_REVISIONS,
         )
 
     def test_circadian_candidate_revision_is_supported(self):
@@ -582,6 +594,45 @@ class V2SwapKernelCommandTests(SimpleTestCase):
 
         np.testing.assert_array_equal(overlap_deltas, np.asarray([0.0]))
         np.testing.assert_array_equal(rest_deltas, np.asarray([-10000.0]))
+
+    def test_internal_rest_shortfall_preserves_half_hour_severity(self):
+        occupancy = np.asarray([[True, False, False]])
+        starts = np.asarray([0, 13, 21.75], dtype=np.float64) * 3600
+        ends = np.asarray([8, 21, 29.75], dtype=np.float64) * 3600
+
+        shortfalls = internal_rest_shortfall_matrix(
+            occupancy,
+            starts,
+            ends,
+            minimum_rest_seconds=np.asarray([14 * 3600]),
+        )
+
+        # The 13:00 target has only five hours after the owned shift (nine
+        # hours missing). The 21:45 target is 15 minutes short, rounded up to
+        # the authoritative half-hour severity.
+        np.testing.assert_array_equal(
+            shortfalls, np.asarray([[0.0, 9.0, 0.5]]),
+        )
+
+    def test_boundary_rest_shortfall_preserves_severity(self):
+        prior = SimpleNamespace(
+            start_datetime=datetime(2027, 1, 31, 17, tzinfo=timezone.utc),
+            end_datetime=datetime(2027, 2, 1, 1, tzinfo=timezone.utc),
+        )
+        candidate_start = datetime(
+            2027, 2, 1, 12, tzinfo=timezone.utc,
+        ).timestamp()
+
+        shortfalls = published_boundary_rest_shortfall_matrix(
+            physician_ids=[101],
+            shift_starts=np.asarray([candidate_start]),
+            shift_ends=np.asarray([candidate_start + 8 * 3600]),
+            boundary_context={101: (prior,)},
+            minimum_rest_seconds=np.asarray([8 * 3600]),
+            boundary_minimum_rest_seconds={101: np.asarray([14 * 3600])},
+        )
+
+        np.testing.assert_array_equal(shortfalls, np.asarray([[3.0]]))
 
     def test_request_reassignment_delta_removes_and_adds_request_cost(self):
         kernel = {
@@ -1196,6 +1247,46 @@ class V2WeekendSpreadKernelTests(SimpleTestCase):
 
         self.assertEqual(score, 20000.0)
         self.assertEqual(spread_priority, 0.0)
+
+
+class V2NightRecoveryKernelTests(SimpleTestCase):
+    @staticmethod
+    def _windows():
+        return {
+            'SCHEDULE_BLOCK': [(1, 31)],
+            'MONTH': [(1, 31)],
+            'WEEK': [(1, 7)],
+        }
+
+    def test_compact_recovery_penalty_scales_by_missing_days_before_non_night(self):
+        settings = {
+            'days_off_after_night_block': 2,
+            'days_off_after_night_block_penalty_weight': 100,
+        }
+        current = [
+            (1, 10.0, 18.0, True, 'night', True),
+            (2, 34.0, 42.0, False, 'day', True),
+        ]
+
+        self.assertEqual(
+            _night_score_compact(current, [], settings, self._windows()),
+            200.0,
+        )
+
+    def test_compact_recovery_penalty_scales_by_missing_days_before_next_night(self):
+        settings = {
+            'days_off_before_next_night_shift': 4,
+            'days_off_before_next_night_shift_penalty_weight': 100,
+        }
+        current = [
+            (1, 10.0, 18.0, True, 'night-1', True),
+            (3, 58.0, 66.0, True, 'night-2', True),
+        ]
+
+        self.assertEqual(
+            _night_score_compact(current, [], settings, self._windows()),
+            300.0,
+        )
 
 
 class V2StateTransitionTests(SimpleTestCase):

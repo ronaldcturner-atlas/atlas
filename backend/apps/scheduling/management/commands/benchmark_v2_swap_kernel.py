@@ -34,6 +34,7 @@ from apps.scheduling.optimizer import (
     _is_weekend_designated,
     _period_windows,
     _published_boundary_context,
+    _required_rest_hours_after,
     _request_repair_candidates,
     _request_weight,
     _replace_in_state,
@@ -60,9 +61,11 @@ from apps.scheduling.weekend_exchange import (
 from apps.scheduling.optimizer_v2 import (
     V2EngineContext,
     internal_conflict_count_matrices,
+    internal_rest_shortfall_matrix,
     legal_reassignment_candidates,
     merge_assignment_rows,
     published_boundary_conflict_count_matrices,
+    published_boundary_rest_shortfall_matrix,
     schedule_fingerprint,
     select_best_candidate,
     select_diversification_candidate,
@@ -1365,7 +1368,7 @@ def _night_score_compact(current, prior, settings, windows):
             if next_assignment is None or not next_assignment[5]:
                 continue
             actual = max(next_assignment[0] - block_end[0] - 1, 0)
-            score += days_after_weight if actual < days_after else 0.0
+            score += max(days_after - actual, 0) * days_after_weight
 
     days_between = _positive_int(settings.get('days_off_before_next_night_shift'))
     days_between_weight = max(_number(
@@ -1376,7 +1379,7 @@ def _night_score_compact(current, prior, settings, windows):
             if not any(row[5] for row in next_block):
                 continue
             actual = max(next_block[0][0] - prior_block[-1][0] - 1, 0)
-            score += days_between_weight if actual < days_between else 0.0
+            score += max(days_between - actual, 0) * days_between_weight
     return score
 
 
@@ -1675,7 +1678,7 @@ def _prepare_night_batch_kernel(instances, occupancy, physician_ids, contracts):
             if next_assignments and next_assignments[0][5]:
                 actual = max(next_assignments[0][0] - block_end[0] - 1, 0)
                 recovery_base_score[physician_idx] += (
-                    weight if actual < days_after else 0.0
+                    max(days_after - actual, 0) * weight
                 )
 
     max_minimum_rows = max(map(len, minimum_rows_by_physician), default=0)
@@ -1825,8 +1828,12 @@ def _night_replacement_deltas_batch(kernel, physician_indexes, old_shifts, new_s
         has_previous = applicable & (previous_block_end >= 0)
         actual_between = run_start - previous_block_end - 1
         score[has_previous] += (
-            actual_between[has_previous] < days_between[has_previous]
-        ) * days_between_weight[has_previous]
+            np.maximum(
+                days_between[has_previous] - actual_between[has_previous],
+                0.0,
+            )
+            * days_between_weight[has_previous]
+        )
 
         recovery = ended & (days_after > 0) & (days_after_weight > 0)
         if np.any(recovery):
@@ -1859,8 +1866,12 @@ def _night_replacement_deltas_batch(kernel, physician_indexes, old_shifts, new_s
             actual_after = np.maximum(next_days - day - 1, 0)
             selected_rows = recovery_rows[applies]
             score[selected_rows] += (
-                actual_after[applies] < days_after[selected_rows]
-            ) * days_after_weight[selected_rows]
+                np.maximum(
+                    days_after[selected_rows] - actual_after[applies],
+                    0.0,
+                )
+                * days_after_weight[selected_rows]
+            )
         previous_block_end[ended] = day
         run_length[ended] = 0
         run_current[ended] = 0
@@ -1910,7 +1921,9 @@ def _non_night_recovery_deltas(kernel, physician_indexes, old_shifts, new_shifts
     weights = kernel[
         'days_off_after_night_block_penalty_weight'
     ][physician_indexes][:, None]
-    after = ((actual < limits) * weights * exists).sum(axis=1)
+    after = (
+        np.maximum(limits - actual, 0.0) * weights * exists
+    ).sum(axis=1)
     return after - kernel['recovery_base_score'][physician_indexes]
 
 
@@ -3241,6 +3254,13 @@ class Command(BaseCommand):
         )
         governed_template_ids = []
         rest_seconds = np.zeros(physician_count, dtype=np.float64)
+        rest_seconds_by_shift = np.zeros(
+            (physician_count, shift_count), dtype=np.float64,
+        )
+        rest_penalty_weights = np.full(
+            physician_count, float(REST_VIOLATION_PENALTY), dtype=np.float64,
+        )
+        minimum_rest_by_physician = {}
         for assignment in contract_assignments:
             physician_idx = physician_index.get(assignment.physician_id)
             if physician_idx is None:
@@ -3254,9 +3274,16 @@ class Command(BaseCommand):
             governed_template_ids[physician_idx] = _governed_template_ids(
                 contracts[assignment.physician_id],
             )
-            rest_seconds[physician_idx] = float(
-                _minimum_rest_hours(assignment.contract),
-            ) * 3600.0
+            minimum_rest = _minimum_rest_hours(assignment.contract)
+            minimum_rest_by_physician[assignment.physician_id] = minimum_rest
+            rest_seconds[physician_idx] = float(minimum_rest) * 3600.0
+            rest_penalty_weights[physician_idx] = float(
+                getattr(minimum_rest, 'penalty_weight', REST_VIOLATION_PENALTY)
+            )
+            rest_seconds_by_shift[physician_idx] = np.asarray([
+                float(_required_rest_hours_after(minimum_rest, instance)) * 3600.0
+                for instance in instances
+            ], dtype=np.float64)
 
         eligible_shift = (
             _shift_eligibility_matrix(
@@ -3281,21 +3308,49 @@ class Command(BaseCommand):
         internal_overlap_counts, internal_rest_counts = (
             internal_conflict_count_matrices(
                 occupancy, shift_start, shift_end, rest_seconds,
+                minimum_rest_seconds_by_shift=rest_seconds_by_shift,
             )
         )
-        conflict_counts = internal_overlap_counts + internal_rest_counts
+        internal_rest_shortfalls = internal_rest_shortfall_matrix(
+            occupancy,
+            shift_start,
+            shift_end,
+            rest_seconds,
+            minimum_rest_seconds_by_shift=rest_seconds_by_shift,
+        )
+        # Rest/recovery is soft. Only actual overlap remains assignment-illegal.
+        conflict_counts = internal_overlap_counts
+        boundary_context = _published_boundary_context(instances)
+        boundary_rest_seconds = {
+            int(physician_id): np.asarray([
+                float(_required_rest_hours_after(
+                    minimum_rest_by_physician[physician_id], prior,
+                )) * 3600.0
+                for prior in boundary_context.get(int(physician_id), ())
+            ], dtype=np.float64)
+            for physician_id in physician_ids
+        }
         boundary_overlap_counts, boundary_rest_counts = (
             published_boundary_conflict_count_matrices(
                 physician_ids,
                 shift_start,
                 shift_end,
-                _published_boundary_context(instances),
+                boundary_context,
                 rest_seconds,
+                minimum_rest_seconds_by_shift=rest_seconds_by_shift,
+                boundary_minimum_rest_seconds=boundary_rest_seconds,
             )
         )
-        boundary_conflict = (
-            boundary_overlap_counts + boundary_rest_counts
-        ) > 0
+        boundary_rest_shortfalls = published_boundary_rest_shortfall_matrix(
+            physician_ids,
+            shift_start,
+            shift_end,
+            boundary_context,
+            rest_seconds,
+            minimum_rest_seconds_by_shift=rest_seconds_by_shift,
+            boundary_minimum_rest_seconds=boundary_rest_seconds,
+        )
+        boundary_conflict = boundary_overlap_counts > 0
 
         manual_only_occupants = np.zeros(shift_count, dtype=np.int16)
         for instance_id, owners in state.items():
@@ -3715,12 +3770,72 @@ class Command(BaseCommand):
                 & eligible_shift[right_physician, left_shift]
             )
             right_conflicts_left_owner = (
-                (shift_end[left_shift] + rest_seconds[left_physician] > shift_start[right_shift])
-                & (shift_end[right_shift] + rest_seconds[left_physician] > shift_start[left_shift])
+                (
+                    shift_end[left_shift]
+                    + rest_seconds_by_shift[left_physician, left_shift]
+                    > shift_start[right_shift]
+                )
+                & (
+                    shift_end[right_shift]
+                    + rest_seconds_by_shift[left_physician, right_shift]
+                    > shift_start[left_shift]
+                )
             )
             left_conflicts_right_owner = (
-                (shift_end[right_shift] + rest_seconds[right_physician] > shift_start[left_shift])
-                & (shift_end[left_shift] + rest_seconds[right_physician] > shift_start[right_shift])
+                (
+                    shift_end[right_shift]
+                    + rest_seconds_by_shift[right_physician, right_shift]
+                    > shift_start[left_shift]
+                )
+                & (
+                    shift_end[left_shift]
+                    + rest_seconds_by_shift[right_physician, left_shift]
+                    > shift_start[right_shift]
+                )
+            )
+            shifts_overlap = (
+                (shift_start[left_shift] < shift_end[right_shift])
+                & (shift_end[left_shift] > shift_start[right_shift])
+            )
+            right_rest_conflicts_left_owner = (
+                right_conflicts_left_owner & ~shifts_overlap
+            )
+            left_rest_conflicts_right_owner = (
+                left_conflicts_right_owner & ~shifts_overlap
+            )
+            left_owner_pair_required = np.where(
+                shift_end[left_shift] <= shift_start[right_shift],
+                rest_seconds_by_shift[left_physician, left_shift],
+                rest_seconds_by_shift[left_physician, right_shift],
+            )
+            left_owner_pair_gap = np.where(
+                shift_end[left_shift] <= shift_start[right_shift],
+                shift_start[right_shift] - shift_end[left_shift],
+                shift_start[left_shift] - shift_end[right_shift],
+            )
+            right_owner_pair_required = np.where(
+                shift_end[right_shift] <= shift_start[left_shift],
+                rest_seconds_by_shift[right_physician, right_shift],
+                rest_seconds_by_shift[right_physician, left_shift],
+            )
+            right_owner_pair_gap = np.where(
+                shift_end[right_shift] <= shift_start[left_shift],
+                shift_start[left_shift] - shift_end[right_shift],
+                shift_start[right_shift] - shift_end[left_shift],
+            )
+            left_owner_pair_shortfall = np.where(
+                right_rest_conflicts_left_owner,
+                np.ceil(np.maximum(
+                    left_owner_pair_required - left_owner_pair_gap, 0.0,
+                ) / 1800.0) * 0.5,
+                0.0,
+            )
+            right_owner_pair_shortfall = np.where(
+                left_rest_conflicts_right_owner,
+                np.ceil(np.maximum(
+                    right_owner_pair_required - right_owner_pair_gap, 0.0,
+                ) / 1800.0) * 0.5,
+                0.0,
             )
             legal &= (
                 conflict_counts[left_physician, right_shift]
@@ -3745,7 +3860,7 @@ class Command(BaseCommand):
             selected_right_shift = right_shift[selected]
             selected_right_indexes = right_index[selected]
 
-            overlap_deltas, rest_deltas = _pair_validation_penalty_deltas(
+            overlap_deltas, _rest_deltas = _pair_validation_penalty_deltas(
                 internal_overlap_counts,
                 internal_rest_counts,
                 boundary_overlap_counts,
@@ -3755,6 +3870,38 @@ class Command(BaseCommand):
                 np.full(selected.size, left_index, dtype=np.int32),
                 selected_right_indexes,
             )
+            removed_left_rest = (
+                internal_rest_shortfalls[left_physician, left_shift]
+                + boundary_rest_shortfalls[left_physician, left_shift]
+            )
+            removed_right_rest = (
+                internal_rest_shortfalls[
+                    selected_right_physician, selected_right_shift
+                ]
+                + boundary_rest_shortfalls[
+                    selected_right_physician, selected_right_shift
+                ]
+            )
+            added_left_rest = (
+                internal_rest_shortfalls[left_physician, selected_right_shift]
+                - left_owner_pair_shortfall[selected]
+                + boundary_rest_shortfalls[left_physician, selected_right_shift]
+            )
+            added_right_rest = (
+                internal_rest_shortfalls[
+                    selected_right_physician, left_shift
+                ]
+                - right_owner_pair_shortfall[selected]
+                + boundary_rest_shortfalls[
+                    selected_right_physician, left_shift
+                ]
+            )
+            rest_deltas = (
+                (added_left_rest - removed_left_rest)
+                * rest_penalty_weights[left_physician]
+                + (added_right_rest - removed_right_rest)
+                * rest_penalty_weights[selected_right_physician]
+            ).astype(np.float64)
 
             workload_delta = (
                 workload_kernel[left_index, selected_right_shift]
@@ -5247,7 +5394,6 @@ class Command(BaseCommand):
                         reconstructed_scoring['validation'].get(key, 0)
                         for key in (
                             'final_overlap_violations',
-                            'final_rest_violations',
                             'final_duplicate_violations',
                             'final_overstaffed_violations',
                             'final_inactive_physician_violations',

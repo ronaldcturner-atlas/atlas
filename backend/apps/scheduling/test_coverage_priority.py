@@ -60,7 +60,7 @@ class CoveragePriorityTests(TestCase):
         incomplete = {'validation': {}, 'score': Decimal('1000')}
         self.assertLess(_result_priority(complete, 0), _result_priority(incomplete, 1))
         self.assertGreater(_result_priority(complete, 0), _result_priority(incomplete, 0))
-        invalid = {'validation': {'final_rest_violations': 1}, 'score': Decimal('0')}
+        invalid = {'validation': {'final_overlap_violations': 1}, 'score': Decimal('0')}
         self.assertGreater(_result_priority(invalid, 0), _result_priority(complete, 0))
         self.assertTrue(_should_preserve_timeout_result(
             timed_out=True, initial_score=1000, final_score=20000,

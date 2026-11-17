@@ -80,27 +80,35 @@ class PenaltyScopeTests(SimpleTestCase):
             required_staffing=1,
         )
 
-    def test_period_windows_are_calendar_week_calendar_month_and_whole_block(self):
+    def test_period_windows_are_rolling_seven_days_calendar_month_and_whole_block(self):
         instances = self.make_instances([
             date(2026, 12, 30),
             date(2026, 12, 31),
             date(2027, 1, 1),
             date(2027, 1, 3),
+            date(2027, 1, 4),
+            date(2027, 1, 5),
+            date(2027, 1, 6),
+            date(2027, 1, 7),
         ])
         self.assertEqual(
             o._period_windows(instances, 'WEEK'),
-            [(date(2026, 12, 30), date(2027, 1, 3))],
+            [
+                (date(2026, 12, 30), date(2027, 1, 5)),
+                (date(2026, 12, 31), date(2027, 1, 6)),
+                (date(2027, 1, 1), date(2027, 1, 7)),
+            ],
         )
         self.assertEqual(
             o._period_windows(instances, 'MONTH'),
             [
                 (date(2026, 12, 30), date(2026, 12, 31)),
-                (date(2027, 1, 1), date(2027, 1, 3)),
+                (date(2027, 1, 1), date(2027, 1, 7)),
             ],
         )
         self.assertEqual(
             o._period_windows(instances, 'SCHEDULE_BLOCK'),
-            [(date(2026, 12, 30), date(2027, 1, 3))],
+            [(date(2026, 12, 30), date(2027, 1, 7))],
         )
 
     def test_shift_group_month_and_schedule_block_rules_score_independently(self):
@@ -145,10 +153,11 @@ class PenaltyScopeTests(SimpleTestCase):
         self.assertEqual(report['violations'][0]['period_type'], 'SCHEDULE_BLOCK')
         self.assertEqual(report['violations'][0]['shift_rule_label'], 'Premium shifts')
 
-    def test_shift_group_week_rule_uses_calendar_week_not_rolling_seven_days(self):
+    def test_shift_group_week_rule_uses_rolling_seven_days(self):
         instances = self.make_instances([
-            date(2026, 12, 6),  # Sunday
-            date(2026, 12, 7),  # Monday, a new calendar week
+            date(2026, 12, 6),
+            date(2026, 12, 7),
+            date(2026, 12, 12),
         ])
         physician = SimpleNamespace(id=1)
         contract = SimpleNamespace(
@@ -170,12 +179,17 @@ class PenaltyScopeTests(SimpleTestCase):
         report = o._shift_period_report(
             instances,
             [physician],
-            {instance.id: [physician.id] for instance in instances},
+            {
+                instance.id: [physician.id] if instance.date < date(2026, 12, 12) else []
+                for instance in instances
+            },
             {physician.id: contract},
             details=True,
         )
-        self.assertEqual(report['score'], 0)
-        self.assertEqual(report['violations'], [])
+        self.assertEqual(report['score'], 500)
+        self.assertEqual(len(report['violations']), 1)
+        self.assertEqual(report['violations'][0]['period_start'], '2026-12-06')
+        self.assertEqual(report['violations'][0]['period_end'], '2026-12-12')
 
     def test_shift_group_same_shift_limit_scores_adjacent_calendar_days(self):
         instances = self.make_instances([
@@ -548,7 +562,8 @@ class PenaltyScopeTests(SimpleTestCase):
 
         self.assertNotIn('MAX_CONSECUTIVE_NIGHTS', types)
         self.assertEqual(types, ['INSUFFICIENT_DAYS_OFF_AFTER_NIGHT_BEFORE_NON_NIGHT'])
-        self.assertEqual(report['score'], 100)
+        self.assertEqual(report['score'], 200)
+        self.assertEqual(report['night_violations'][0]['severity_shortfall'], 2)
 
     def test_boundary_consecutive_days_charges_only_new_incremental_excess(self):
         prior = [

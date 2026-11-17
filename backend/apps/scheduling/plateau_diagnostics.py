@@ -112,13 +112,10 @@ def _hard_rejection(context, state, instance, physician_id, exclude_instance_id)
     intervals = optimizer._intervals_for_physician(
         state, context['instances_by_id'], physician_id,
         exclude_instance_id=exclude_instance_id,
+        minimum_rest_hours=context['minimum_rest'][physician_id],
     )
     if optimizer._overlaps(instance, intervals):
         return 'overlap'
-    if optimizer._rest_violation(
-        instance, intervals, context['minimum_rest'][physician_id],
-    ):
-        return 'rest_violation'
     return None
 
 

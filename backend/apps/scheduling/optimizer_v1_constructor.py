@@ -442,7 +442,6 @@ def fill_open_instances(context, ordered_instances, phase):
                             **workload_debug,
                         })
                 candidates.append((
-                    recovery_penalty > 0,
                     request_score,
                     consecutive_days_delta > 0,
                     consecutive_days_delta,
@@ -465,28 +464,18 @@ def fill_open_instances(context, ordered_instances, phase):
                     + night_delta
                     + night_block_bonus
                     + night_minimum_bonus
-                    + (
-                        recovery_penalty
-                        * legacy.RECOVERY_CONFLICT_AVOIDANCE_MULTIPLIER
-                    ),
+                    + recovery_penalty,
                     context['rng'].random(),
                     physician,
                 ))
 
             if context['is_timed_out']() or not candidates:
                 break
-            clean_candidates = [candidate for candidate in candidates if not candidate[0]]
-            candidate_pool = clean_candidates or candidates
             if phase == 'non_night' and recovery_conflict_candidates:
-                if clean_candidates:
-                    diagnostics[
-                        'nonnight_assignments_blocked_by_recovery'
-                    ] += recovery_conflict_candidates
-                else:
-                    diagnostics[
-                        'nonnight_assignments_allowed_despite_recovery'
-                    ] += 1
-            selected_physician = min(candidate_pool)[-1]
+                diagnostics[
+                    'nonnight_assignments_allowed_despite_recovery'
+                ] += 1
+            selected_physician = min(candidates)[-1]
             state[instance.id].append(selected_physician.id)
             if context['initial_fill_opportunity_windows']:
                 for window_start, window_end, units in context[

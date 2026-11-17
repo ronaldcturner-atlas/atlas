@@ -51,6 +51,8 @@ def published_boundary_conflict_matrix(
     shift_ends,
     boundary_context,
     minimum_rest_seconds,
+    minimum_rest_seconds_by_shift=None,
+    boundary_minimum_rest_seconds=None,
 ):
     """Return overlap/rest conflicts with the preceding published block.
 
@@ -71,6 +73,8 @@ def published_boundary_conflict_matrix(
         ends,
         boundary_context,
         rest,
+        minimum_rest_seconds_by_shift=minimum_rest_seconds_by_shift,
+        boundary_minimum_rest_seconds=boundary_minimum_rest_seconds,
     )
     return (overlap_counts + rest_counts) > 0
 
@@ -81,6 +85,8 @@ def published_boundary_conflict_count_matrices(
     shift_ends,
     boundary_context,
     minimum_rest_seconds,
+    minimum_rest_seconds_by_shift=None,
+    boundary_minimum_rest_seconds=None,
 ):
     """Return overlap and rest-conflict counts against published context.
 
@@ -97,6 +103,16 @@ def published_boundary_conflict_count_matrices(
         raise ValueError(
             'Minimum-rest seconds must contain one value per physician.'
         )
+    rest_by_shift = (
+        np.broadcast_to(rest[:, None], (len(physician_ids), len(starts)))
+        if minimum_rest_seconds_by_shift is None
+        else np.asarray(minimum_rest_seconds_by_shift, dtype=np.float64)
+    )
+    if rest_by_shift.shape != (len(physician_ids), len(starts)):
+        raise ValueError(
+            'Per-shift minimum-rest seconds must contain one value per '
+            'physician and shift.'
+        )
     shape = (len(physician_ids), len(starts))
     overlap_counts = np.zeros(shape, dtype=np.int16)
     rest_counts = np.zeros(shape, dtype=np.int16)
@@ -112,14 +128,33 @@ def published_boundary_conflict_count_matrices(
             [row.end_datetime.timestamp() for row in prior],
             dtype=np.float64,
         )
-        required_rest = max(float(rest[physician_index]), 0.0)
+        default_required_rest = max(float(rest[physician_index]), 0.0)
+        configured_boundary_rest = (
+            (boundary_minimum_rest_seconds or {}).get(int(physician_id))
+        )
+        prior_required_rest = (
+            np.full(len(prior), default_required_rest, dtype=np.float64)
+            if configured_boundary_rest is None
+            else np.asarray(configured_boundary_rest, dtype=np.float64)
+        )
+        if prior_required_rest.shape != (len(prior),):
+            raise ValueError(
+                'Boundary minimum-rest seconds must match the physician\'s '
+                'published boundary assignments.'
+            )
+        current_required_rest = np.maximum(
+            rest_by_shift[physician_index], 0.0,
+        )
         overlaps = (
             (starts[:, None] < prior_ends[None, :])
             & (ends[:, None] > prior_starts[None, :])
         )
         conflicts = (
-            (starts[:, None] < prior_ends[None, :] + required_rest)
-            & (ends[:, None] > prior_starts[None, :] - required_rest)
+            (starts[:, None] < prior_ends[None, :] + prior_required_rest[None, :])
+            & (
+                ends[:, None] + current_required_rest[:, None]
+                > prior_starts[None, :]
+            )
         )
         overlap_counts[physician_index] = overlaps.sum(
             axis=1, dtype=np.int16,
@@ -130,11 +165,102 @@ def published_boundary_conflict_count_matrices(
     return overlap_counts, rest_counts
 
 
+def published_boundary_rest_shortfall_matrix(
+    physician_ids,
+    shift_starts,
+    shift_ends,
+    boundary_context,
+    minimum_rest_seconds,
+    minimum_rest_seconds_by_shift=None,
+    boundary_minimum_rest_seconds=None,
+):
+    """Return exact missing-rest hours against preceding published context.
+
+    The authoritative scorer rounds every positive shortfall up to the next
+    half hour.  Candidate scoring must retain that severity instead of merely
+    counting how many boundary pairs violate the rule.
+    """
+    starts = np.asarray(shift_starts, dtype=np.float64)
+    ends = np.asarray(shift_ends, dtype=np.float64)
+    rest = np.asarray(minimum_rest_seconds, dtype=np.float64)
+    if rest.shape != (len(physician_ids),):
+        raise ValueError(
+            'Minimum-rest seconds must contain one value per physician.'
+        )
+    rest_by_shift = (
+        np.broadcast_to(rest[:, None], (len(physician_ids), len(starts)))
+        if minimum_rest_seconds_by_shift is None
+        else np.asarray(minimum_rest_seconds_by_shift, dtype=np.float64)
+    )
+    if rest_by_shift.shape != (len(physician_ids), len(starts)):
+        raise ValueError(
+            'Per-shift minimum-rest seconds must contain one value per '
+            'physician and shift.'
+        )
+    shortfalls = np.zeros(
+        (len(physician_ids), len(starts)), dtype=np.float64,
+    )
+    for physician_index, physician_id in enumerate(physician_ids):
+        prior = tuple(boundary_context.get(int(physician_id), ()))
+        if not prior:
+            continue
+        prior_starts = np.asarray(
+            [row.start_datetime.timestamp() for row in prior],
+            dtype=np.float64,
+        )
+        prior_ends = np.asarray(
+            [row.end_datetime.timestamp() for row in prior],
+            dtype=np.float64,
+        )
+        configured_boundary_rest = (
+            (boundary_minimum_rest_seconds or {}).get(int(physician_id))
+        )
+        prior_required_rest = (
+            np.full(len(prior), max(float(rest[physician_index]), 0.0))
+            if configured_boundary_rest is None
+            else np.maximum(
+                np.asarray(configured_boundary_rest, dtype=np.float64), 0.0,
+            )
+        )
+        if prior_required_rest.shape != (len(prior),):
+            raise ValueError(
+                'Boundary minimum-rest seconds must match the physician\'s '
+                'published boundary assignments.'
+            )
+        current_required_rest = np.maximum(
+            rest_by_shift[physician_index], 0.0,
+        )
+        overlaps = (
+            (starts[:, None] < prior_ends[None, :])
+            & (ends[:, None] > prior_starts[None, :])
+        )
+        prior_before_current = prior_ends[None, :] <= starts[:, None]
+        current_before_prior = ends[:, None] <= prior_starts[None, :]
+        missing_seconds = np.where(
+            prior_before_current,
+            prior_required_rest[None, :]
+            - (starts[:, None] - prior_ends[None, :]),
+            np.where(
+                current_before_prior,
+                current_required_rest[:, None]
+                - (prior_starts[None, :] - ends[:, None]),
+                0.0,
+            ),
+        )
+        rounded_hours = (
+            np.ceil(np.maximum(missing_seconds, 0.0) / 1800.0) * 0.5
+        )
+        rounded_hours[overlaps] = 0.0
+        shortfalls[physician_index] = rounded_hours.sum(axis=1)
+    return shortfalls
+
+
 def internal_conflict_count_matrices(
     occupancy,
     shift_starts,
     shift_ends,
     minimum_rest_seconds,
+    minimum_rest_seconds_by_shift=None,
 ):
     """Return per-physician overlap and rest counts for every target shift."""
     occupied = np.asarray(occupancy, dtype=np.bool_)
@@ -149,20 +275,37 @@ def internal_conflict_count_matrices(
         raise ValueError(
             'Minimum-rest seconds must contain one value per physician.'
         )
+    rest_by_shift = (
+        np.broadcast_to(rest[:, None], occupied.shape)
+        if minimum_rest_seconds_by_shift is None
+        else np.asarray(minimum_rest_seconds_by_shift, dtype=np.float64)
+    )
+    if rest_by_shift.shape != occupied.shape:
+        raise ValueError(
+            'Per-shift minimum-rest seconds must match the occupancy matrix.'
+        )
     overlap_counts = np.zeros(occupied.shape, dtype=np.int16)
     rest_counts = np.zeros(occupied.shape, dtype=np.int16)
     for physician_index in range(occupied.shape[0]):
         owned = np.flatnonzero(occupied[physician_index])
         if not owned.size:
             continue
-        required_rest = max(float(rest[physician_index]), 0.0)
+        target_required_rest = np.maximum(
+            rest_by_shift[physician_index], 0.0,
+        )
+        owned_required_rest = np.maximum(
+            rest_by_shift[physician_index, owned], 0.0,
+        )
         overlaps = (
             (starts[:, None] < ends[owned][None, :])
             & (ends[:, None] > starts[owned][None, :])
         )
         conflicts = (
-            (starts[:, None] < ends[owned][None, :] + required_rest)
-            & (ends[:, None] > starts[owned][None, :] - required_rest)
+            (starts[:, None] < ends[owned][None, :] + owned_required_rest[None, :])
+            & (
+                ends[:, None] + target_required_rest[:, None]
+                > starts[owned][None, :]
+            )
         )
         overlap_counts[physician_index] = overlaps.sum(
             axis=1, dtype=np.int16,
@@ -171,6 +314,71 @@ def internal_conflict_count_matrices(
             axis=1, dtype=np.int16,
         )
     return overlap_counts, rest_counts
+
+
+def internal_rest_shortfall_matrix(
+    occupancy,
+    shift_starts,
+    shift_ends,
+    minimum_rest_seconds,
+    minimum_rest_seconds_by_shift=None,
+):
+    """Return exact missing-rest hours for every physician/target shift."""
+    occupied = np.asarray(occupancy, dtype=np.bool_)
+    starts = np.asarray(shift_starts, dtype=np.float64)
+    ends = np.asarray(shift_ends, dtype=np.float64)
+    rest = np.asarray(minimum_rest_seconds, dtype=np.float64)
+    if occupied.ndim != 2 or occupied.shape[1] != len(starts):
+        raise ValueError('Occupancy must contain one column per shift.')
+    if ends.shape != starts.shape:
+        raise ValueError('Shift starts and ends must have matching shapes.')
+    if rest.shape != (occupied.shape[0],):
+        raise ValueError(
+            'Minimum-rest seconds must contain one value per physician.'
+        )
+    rest_by_shift = (
+        np.broadcast_to(rest[:, None], occupied.shape)
+        if minimum_rest_seconds_by_shift is None
+        else np.asarray(minimum_rest_seconds_by_shift, dtype=np.float64)
+    )
+    if rest_by_shift.shape != occupied.shape:
+        raise ValueError(
+            'Per-shift minimum-rest seconds must match the occupancy matrix.'
+        )
+    shortfalls = np.zeros(occupied.shape, dtype=np.float64)
+    for physician_index in range(occupied.shape[0]):
+        owned = np.flatnonzero(occupied[physician_index])
+        if not owned.size:
+            continue
+        target_required_rest = np.maximum(
+            rest_by_shift[physician_index], 0.0,
+        )
+        owned_required_rest = np.maximum(
+            rest_by_shift[physician_index, owned], 0.0,
+        )
+        overlaps = (
+            (starts[:, None] < ends[owned][None, :])
+            & (ends[:, None] > starts[owned][None, :])
+        )
+        owned_before_target = ends[owned][None, :] <= starts[:, None]
+        target_before_owned = ends[:, None] <= starts[owned][None, :]
+        missing_seconds = np.where(
+            owned_before_target,
+            owned_required_rest[None, :]
+            - (starts[:, None] - ends[owned][None, :]),
+            np.where(
+                target_before_owned,
+                target_required_rest[:, None]
+                - (starts[owned][None, :] - ends[:, None]),
+                0.0,
+            ),
+        )
+        rounded_hours = (
+            np.ceil(np.maximum(missing_seconds, 0.0) / 1800.0) * 0.5
+        )
+        rounded_hours[overlaps] = 0.0
+        shortfalls[physician_index] = rounded_hours.sum(axis=1)
+    return shortfalls
 
 
 @dataclass(frozen=True)

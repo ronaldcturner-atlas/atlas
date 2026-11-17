@@ -2,12 +2,13 @@ from collections import Counter, OrderedDict, defaultdict, deque
 from bisect import bisect_left, bisect_right
 from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
-from datetime import timedelta
+from datetime import time as datetime_time, timedelta
 from itertools import islice
 from heapq import nsmallest
 from functools import lru_cache
 import random
 from time import monotonic
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ortools.sat.python import cp_model
 from .search_budget import SearchBudget
 from .block_user_planning import apply_block_user_plans, block_workload_override
@@ -63,7 +64,6 @@ DEFAULT_CONSECUTIVE_NIGHTS_PENALTY = Decimal('500')
 DEFAULT_NIGHT_BALANCE_PENALTY = Decimal('100')
 DEFAULT_NIGHT_BLOCK_EXTENSION_BONUS = Decimal('2000')
 DEFAULT_NIGHT_MINIMUM_PRIORITY_BONUS = Decimal('50000')
-RECOVERY_CONFLICT_AVOIDANCE_MULTIPLIER = Decimal('3')
 DEFAULT_WORKLOAD_RULE_PENALTY = Decimal('100')
 DEFAULT_WEEKEND_BALANCE_PENALTY = Decimal('100')
 DEFAULT_FACILITY_PROPORTIONALITY_WEIGHT = Decimal('50')
@@ -300,8 +300,8 @@ def _shift_hours(instance):
 
 def _overlaps(instance, assigned_intervals):
     return any(
-        start < instance.end_datetime and end > instance.start_datetime
-        for start, end in assigned_intervals
+        row[0] < instance.end_datetime and row[1] > instance.start_datetime
+        for row in assigned_intervals
     )
 
 
@@ -309,38 +309,185 @@ def _minimum_rest_hours(contract):
     settings = contract.workload_settings if isinstance(contract.workload_settings, dict) else {}
     configured = _decimal_or_none(settings.get('min_time_off_hours'))
     if configured is None or configured < 0:
-        return DEFAULT_MIN_REST_HOURS
-    return configured
+        configured = DEFAULT_MIN_REST_HOURS
+    configured_penalty_weight = _decimal_or_none(
+        settings.get('min_time_off_penalty_weight')
+    )
+    penalty_weight = (
+        Decimal(REST_VIOLATION_PENALTY)
+        if configured_penalty_weight is None
+        else max(configured_penalty_weight, Decimal('0'))
+    )
+    rules = []
+    for row in settings.get('end_time_rest_rules') or []:
+        if not isinstance(row, dict):
+            continue
+        start_time = _clock_time_or_none(row.get('start_time'))
+        end_time = _clock_time_or_none(row.get('end_time'))
+        minimum_hours = _decimal_or_none(row.get('minimum_hours'))
+        if (
+            start_time is None
+            or end_time is None
+            or start_time == end_time
+            or minimum_hours is None
+            or minimum_hours < 0
+        ):
+            continue
+        rules.append((start_time, end_time, minimum_hours))
+    return _MinimumRestPolicy(configured, tuple(rules), penalty_weight)
+
+
+def _clock_time_or_none(value):
+    if isinstance(value, datetime_time):
+        return value.replace(tzinfo=None)
+    if value in (None, ''):
+        return None
+    try:
+        return datetime_time.fromisoformat(str(value)).replace(tzinfo=None)
+    except (TypeError, ValueError):
+        return None
+
+
+class _MinimumRestPolicy:
+    """Soft base rest plus end-time windows that may require longer recovery."""
+
+    __slots__ = ('base_hours', 'end_time_rules', 'penalty_weight')
+
+    def __init__(self, base_hours, end_time_rules, penalty_weight):
+        self.base_hours = Decimal(str(base_hours))
+        self.end_time_rules = tuple(end_time_rules)
+        self.penalty_weight = Decimal(str(penalty_weight))
+
+    def __float__(self):
+        return float(self.base_hours)
+
+    @property
+    def maximum_hours(self):
+        return max(
+            (self.base_hours, *(row[2] for row in self.end_time_rules)),
+        )
+
+
+def _clock_time_in_window(value, start, end):
+    """Use inclusive endpoints; crossing-midnight windows are first-class."""
+    if start <= end:
+        return start <= value <= end
+    return value >= start or value <= end
+
+
+def _instance_local_end_time(instance):
+    timezone_name = getattr(getattr(instance, 'facility', None), 'timezone', None) or 'UTC'
+    try:
+        local_timezone = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        local_timezone = ZoneInfo('UTC')
+    end_datetime = instance.end_datetime
+    if timezone.is_aware(end_datetime):
+        end_datetime = end_datetime.astimezone(local_timezone)
+    return end_datetime.time().replace(tzinfo=None)
+
+
+def _required_rest_hours_after(minimum_rest, instance=None, *, end_time=None):
+    if minimum_rest is None:
+        minimum_rest = DEFAULT_MIN_REST_HOURS
+    if not isinstance(minimum_rest, _MinimumRestPolicy):
+        return Decimal(str(minimum_rest))
+    local_end_time = end_time
+    if local_end_time is None and instance is not None:
+        local_end_time = _instance_local_end_time(instance)
+    local_end_time = _clock_time_or_none(local_end_time)
+    required = minimum_rest.base_hours
+    if local_end_time is None:
+        return required
+    for start, end, minimum_hours in minimum_rest.end_time_rules:
+        if _clock_time_in_window(local_end_time, start, end):
+            required = max(required, minimum_hours)
+    return required
+
+
+def _maximum_rest_hours(minimum_rest):
+    if isinstance(minimum_rest, _MinimumRestPolicy):
+        return minimum_rest.maximum_hours
+    return Decimal(str(minimum_rest))
+
+
+def _rest_penalty_weight(minimum_rest):
+    if isinstance(minimum_rest, _MinimumRestPolicy):
+        return minimum_rest.penalty_weight
+    return Decimal(REST_VIOLATION_PENALTY)
+
+
+def _rest_shortfall_hours(required_hours, actual_gap):
+    """Return missing recovery in half-hour units, rounded away from zero."""
+    actual_hours = max(
+        Decimal(str(actual_gap.total_seconds())) / Decimal('3600'),
+        Decimal('0'),
+    )
+    shortfall = max(Decimal(str(required_hours)) - actual_hours, Decimal('0'))
+    if shortfall <= 0:
+        return Decimal('0')
+    return (
+        (shortfall * Decimal('2')).to_integral_value(rounding=ROUND_CEILING)
+        / Decimal('2')
+    )
+
+
+def _rest_violation_penalty(minimum_rest, required_hours, actual_gap):
+    shortfall = _rest_shortfall_hours(required_hours, actual_gap)
+    return shortfall, shortfall * _rest_penalty_weight(minimum_rest)
 
 
 def _rest_violation(instance, assigned_intervals, minimum_rest_hours):
-    minimum_rest = timedelta(hours=float(minimum_rest_hours))
-    for start, end in assigned_intervals:
+    candidate_rest = timedelta(
+        hours=float(_required_rest_hours_after(minimum_rest_hours, instance)),
+    )
+    for row in assigned_intervals:
+        start, end = row[:2]
+        existing_hours = (
+            row[2]
+            if len(row) > 2
+            else _required_rest_hours_after(
+                minimum_rest_hours,
+                end_time=end.timetz() if timezone.is_aware(end) else end.time(),
+            )
+        )
+        existing_rest = timedelta(hours=float(existing_hours))
         if end <= instance.start_datetime:
-            if instance.start_datetime - end < minimum_rest:
+            if instance.start_datetime - end < existing_rest:
                 return True
             continue
         if instance.end_datetime <= start:
-            if start - instance.end_datetime < minimum_rest:
+            if start - instance.end_datetime < candidate_rest:
                 return True
     return False
 
 
 class _AssignmentIntervalIndex:
-    """Exact overlap/rest queries, including overlapping fixed assignments."""
+    """Exact hard-overlap queries, including overlapping fixed assignments."""
 
-    def __init__(self):
+    def __init__(self, minimum_rest_hours=None):
         self.starts = []
         self.ends = []
+        self.required_rest_hours = []
         self.prefix_max_ends = []
         self.has_invalid_interval = False
+        self.minimum_rest_hours = minimum_rest_hours
 
     def append(self, interval):
-        start, end = interval
+        start, end = interval[:2]
+        required_rest_hours = (
+            interval[2]
+            if len(interval) > 2
+            else _required_rest_hours_after(
+                self.minimum_rest_hours,
+                end_time=end.timetz() if timezone.is_aware(end) else end.time(),
+            )
+        )
         self.has_invalid_interval |= end <= start
         position = bisect_right(self.starts, start)
         self.starts.insert(position, start)
         self.ends.insert(position, end)
+        self.required_rest_hours.insert(position, required_rest_hours)
         self.prefix_max_ends.insert(position, end)
         for index in range(position, len(self.ends)):
             self.prefix_max_ends[index] = (
@@ -349,15 +496,12 @@ class _AssignmentIntervalIndex:
             )
 
     def conflicts(self, instance, minimum_rest_hours):
+        del minimum_rest_hours
         if self.has_invalid_interval or instance.end_datetime <= instance.start_datetime:
-            intervals = list(zip(self.starts, self.ends))
-            return _overlaps(instance, intervals) or _rest_violation(
-                instance, intervals, minimum_rest_hours,
-            )
-        rest = max(timedelta(0), timedelta(hours=float(minimum_rest_hours)))
-        position = bisect_left(self.starts, instance.end_datetime + rest)
+            return _overlaps(instance, list(zip(self.starts, self.ends)))
+        position = bisect_left(self.starts, instance.end_datetime)
         return bool(
-            position and self.prefix_max_ends[position - 1] > instance.start_datetime - rest
+            position and self.prefix_max_ends[position - 1] > instance.start_datetime
         )
 
 
@@ -1339,7 +1483,10 @@ def _invalid_state_assignment_capacity(instances, state, allowed_overstaff_physi
     return issues
 
 
-def _intervals_for_physician(state, instances_by_id, physician_id, exclude_instance_id=None):
+def _intervals_for_physician(
+    state, instances_by_id, physician_id, exclude_instance_id=None,
+    minimum_rest_hours=None,
+):
     intervals = []
     for instance_id, physician_ids in state.items():
         if instance_id == exclude_instance_id:
@@ -1349,15 +1496,23 @@ def _intervals_for_physician(state, instances_by_id, physician_id, exclude_insta
         instance = instances_by_id.get(instance_id)
         if instance is None:
             continue
-        intervals.append((instance.start_datetime, instance.end_datetime))
+        interval = (instance.start_datetime, instance.end_datetime)
+        if minimum_rest_hours is not None:
+            interval += (
+                _required_rest_hours_after(minimum_rest_hours, instance),
+            )
+        intervals.append(interval)
     sample_instance = next(iter(instances_by_id.values()), None)
     if sample_instance is not None:
-        intervals.extend(
-            (prior.start_datetime, prior.end_datetime)
-            for prior in getattr(
-                sample_instance, '_published_boundary_context', {}
-            ).get(physician_id, ())
-        )
+        for prior in getattr(
+            sample_instance, '_published_boundary_context', {}
+        ).get(physician_id, ()):
+            interval = (prior.start_datetime, prior.end_datetime)
+            if minimum_rest_hours is not None:
+                interval += (
+                    _required_rest_hours_after(minimum_rest_hours, prior),
+                )
+            intervals.append(interval)
     return intervals
 
 
@@ -1385,25 +1540,31 @@ def _can_assign_in_state(
             instances_by_id,
             physician_id,
             exclude_instance_id=exclude_instance_id,
+            minimum_rest_hours=minimum_rest_by_physician[physician_id],
         )
     if _overlaps(instance, intervals):
         return False
-    return not _rest_violation(
-        instance,
-        intervals,
-        minimum_rest_by_physician[physician_id],
-    )
+    return True
 
 
 def _add_to_state(state, instance_id, physician_id):
+    if physician_id in state[instance_id]:
+        return False
     state[instance_id].append(physician_id)
+    return True
 
 
 def _replace_in_state(state, instance_id, old_physician_id, new_physician_id):
+    if (
+        old_physician_id != new_physician_id
+        and new_physician_id in state[instance_id]
+    ):
+        return False
     state[instance_id] = [
         new_physician_id if physician_id == old_physician_id else physician_id
         for physician_id in state[instance_id]
     ]
+    return True
 
 
 def _current_violation_assignment_pairs(violation, state, manual_pairs):
@@ -1439,6 +1600,7 @@ def _validate_schedule(
     def add_violation(
         violation_type, physician_id, involved_instances, penalty,
         configured_limit=None, actual_value=None, units=None, explanation=None,
+        penalty_weight=None, severity_shortfall=None,
     ):
         if not details:
             return
@@ -1464,8 +1626,15 @@ def _validate_schedule(
             'configured_limit': configured_limit,
             'actual_value': actual_value,
             'units': units,
-            'penalty_weight': float(penalty),
+            'penalty_weight': float(
+                penalty if penalty_weight is None else penalty_weight
+            ),
             'penalty': float(penalty),
+            'severity_shortfall': (
+                float(severity_shortfall)
+                if severity_shortfall is not None
+                else None
+            ),
             'explanation': explanation,
         })
 
@@ -1522,6 +1691,7 @@ def _validate_schedule(
 
     overlap_violations = 0
     rest_violations = 0
+    rest_penalty = Decimal('0')
     boundary_context = _published_boundary_context(instances)
     for physician_id, instance_ids in intervals_by_physician.items():
         if physician_id in manual_assignment_only_physician_ids:
@@ -1534,8 +1704,8 @@ def _validate_schedule(
             ),
             key=lambda instance: (instance.start_datetime, instance.end_datetime, instance.id),
         )
-        minimum_rest = timedelta(
-            hours=float(minimum_rest_by_physician.get(physician_id, DEFAULT_MIN_REST_HOURS))
+        minimum_rest_policy = minimum_rest_by_physician.get(
+            physician_id, DEFAULT_MIN_REST_HOURS,
         )
         for index, left in enumerate(physician_instances):
             for right in physician_instances[index + 1:]:
@@ -1551,18 +1721,34 @@ def _validate_schedule(
                     continue
                 if left.end_datetime <= right.start_datetime:
                     rest_gap = right.start_datetime - left.end_datetime
+                    rest_source = left
                 else:
                     rest_gap = left.start_datetime - right.end_datetime
+                    rest_source = right
+                minimum_rest = timedelta(hours=float(
+                    _required_rest_hours_after(
+                        minimum_rest_policy, rest_source,
+                    )
+                ))
                 if rest_gap < minimum_rest:
                     rest_violations += 1
+                    required_hours = Decimal(str(
+                        minimum_rest.total_seconds() / 3600
+                    ))
+                    shortfall, penalty = _rest_violation_penalty(
+                        minimum_rest_policy, required_hours, rest_gap,
+                    )
+                    rest_penalty += penalty
                     add_violation(
                         'INSUFFICIENT_REST', physician_id, [left, right],
-                        Decimal(REST_VIOLATION_PENALTY),
+                        penalty,
                         configured_limit=float(
                             minimum_rest.total_seconds() / 3600
                         ),
                         actual_value=float(rest_gap.total_seconds() / 3600),
                         units='HOURS',
+                        penalty_weight=_rest_penalty_weight(minimum_rest_policy),
+                        severity_shortfall=shortfall,
                         explanation='Physician has less time off between these assignments than configured.',
                     )
 
@@ -1586,24 +1772,41 @@ def _validate_schedule(
                     continue
                 if prior.end_datetime <= current.start_datetime:
                     rest_gap = current.start_datetime - prior.end_datetime
+                    rest_source = prior
                 else:
                     rest_gap = prior.start_datetime - current.end_datetime
+                    rest_source = current
+                minimum_rest = timedelta(hours=float(
+                    _required_rest_hours_after(
+                        minimum_rest_policy, rest_source,
+                    )
+                ))
                 if rest_gap < minimum_rest:
                     rest_violations += 1
+                    required_hours = Decimal(str(
+                        minimum_rest.total_seconds() / 3600
+                    ))
+                    shortfall, penalty = _rest_violation_penalty(
+                        minimum_rest_policy, required_hours, rest_gap,
+                    )
+                    rest_penalty += penalty
                     add_violation(
                         'INSUFFICIENT_REST', physician_id, [prior, current],
-                        Decimal(REST_VIOLATION_PENALTY),
+                        penalty,
                         configured_limit=float(
                             minimum_rest.total_seconds() / 3600
                         ),
                         actual_value=float(rest_gap.total_seconds() / 3600),
                         units='HOURS',
+                        penalty_weight=_rest_penalty_weight(minimum_rest_policy),
+                        severity_shortfall=shortfall,
                         explanation='Current assignment provides less recovery time after the preceding published block than configured.',
                     )
 
     return {
         'final_overlap_violations': overlap_violations,
         'final_rest_violations': rest_violations,
+        'final_rest_penalty': float(rest_penalty),
         'final_duplicate_violations': duplicate_violations,
         'final_overstaffed_violations': overstaffed_violations,
         'final_inactive_physician_violations': inactive_physician_violations,
@@ -1793,10 +1996,6 @@ def _configured_positive_penalty(settings, key, default):
 
 
 def _period_contains_date(period_type, period_start, period_end, current_date):
-    if period_type == 'WEEK':
-        week_start = current_date - timedelta(days=current_date.weekday())
-        week_end = week_start + timedelta(days=6)
-        return max(week_start, period_start), min(week_end, period_end)
     if period_type == 'MONTH':
         month_start = current_date.replace(day=1)
         next_month = (
@@ -1827,6 +2026,19 @@ def _period_windows(instances, period_type):
 
 @lru_cache(maxsize=128)
 def _period_windows_for_dates(period_start, period_end, dates, period_type):
+    if period_type == 'WEEK':
+        # WEEK is retained as the stored/API value for backward compatibility,
+        # but its authoritative meaning is every complete rolling seven-day
+        # window contained in the Schedule Block. It never resets on a named
+        # weekday and partial edge fragments are not treated as full windows.
+        last_start = period_end - timedelta(days=6)
+        if last_start < period_start:
+            return ()
+        return tuple(
+            (window_start, window_start + timedelta(days=6))
+            for offset in range((last_start - period_start).days + 1)
+            for window_start in (period_start + timedelta(days=offset),)
+        )
     return tuple(sorted({
         _period_contains_date(period_type, period_start, period_end, current_date)
         for current_date in dates
@@ -2417,7 +2629,8 @@ def _night_violation_report(
                     continue
                 actual_days_off = _full_calendar_days_between(block_end.date, next_assignment.date)
                 if actual_days_off < days_after:
-                    penalty = days_after_penalty
+                    severity_shortfall = days_after - actual_days_off
+                    penalty = days_after_penalty * Decimal(severity_shortfall)
                     score += penalty
                     violations.append(
                         {
@@ -2450,6 +2663,7 @@ def _night_violation_report(
                             'actual_value': actual_days_off,
                             'penalty_weight': float(days_after_penalty),
                             'penalty': float(penalty),
+                            'severity_shortfall': severity_shortfall,
                             'explanation': 'Physician returned to a non-night shift too soon after a night block.',
                         }
                     )
@@ -2473,7 +2687,13 @@ def _night_violation_report(
                 next_block_start = next_block[0]
                 actual_days_off = _full_calendar_days_between(prior_block_end.date, next_block_start.date)
                 if actual_days_off < days_before_next_night_block:
-                    penalty = days_before_next_night_block_penalty
+                    severity_shortfall = (
+                        days_before_next_night_block - actual_days_off
+                    )
+                    penalty = (
+                        days_before_next_night_block_penalty
+                        * Decimal(severity_shortfall)
+                    )
                     score += penalty
                     violations.append(
                         {
@@ -2521,6 +2741,7 @@ def _night_violation_report(
                             'actual_value': actual_days_off,
                             'penalty_weight': float(days_before_next_night_block_penalty),
                             'penalty': float(penalty),
+                            'severity_shortfall': severity_shortfall,
                             'explanation': 'Physician started another night block too soon after the prior night block.',
                         }
                     )
@@ -2953,7 +3174,7 @@ def _published_boundary_lookback_days(contracts):
             else {}
         )
         night = _night_settings(contract)
-        rest_hours = _minimum_rest_hours(contract)
+        rest_hours = _maximum_rest_hours(_minimum_rest_hours(contract))
         rest_days = int((rest_hours / Decimal('24')).to_integral_value(rounding=ROUND_CEILING))
         maximum_days = max(
             maximum_days,
@@ -5611,7 +5832,7 @@ def _score_schedule(
         minimum_rest_by_physician,
         manual_assignment_only_physician_ids,
     )
-    rest_score = Decimal(validation['final_rest_violations']) * Decimal(REST_VIOLATION_PENALTY)
+    rest_score = Decimal(validation.get('final_rest_penalty', 0))
     overlap_score = Decimal(validation['final_overlap_violations']) * Decimal(OVERLAP_VIOLATION_PENALTY)
     invalid_assignment_score = (
         Decimal(validation['final_duplicate_violations']) * Decimal(OVERLAP_VIOLATION_PENALTY)
@@ -6080,7 +6301,7 @@ def _selected_physician_score(
         eligible_facilities_by_physician, minimum_rest_by_physician,
     )
     validation_score = (
-        Decimal(validation['final_rest_violations']) * Decimal(REST_VIOLATION_PENALTY)
+        Decimal(validation.get('final_rest_penalty', 0))
         + Decimal(validation['final_overlap_violations']) * Decimal(OVERLAP_VIOLATION_PENALTY)
         + Decimal(validation['final_duplicate_violations']) * Decimal(OVERLAP_VIOLATION_PENALTY)
         + Decimal(validation['final_facility_ineligible_violations']) * Decimal(FACILITY_ELIGIBILITY_PENALTY)
@@ -7672,14 +7893,25 @@ def _solve_bounded_multi_physician_neighborhood(
         return _copy_state(state), scoring, debug
 
     movable_pairs = {(instance.id, owner_id) for instance, owner_id in movable}
-    external_indexes = {physician_id: _AssignmentIntervalIndex() for physician_id in cohort_ids}
+    external_indexes = {
+        physician_id: _AssignmentIntervalIndex(
+            minimum_rest_by_physician[physician_id],
+        )
+        for physician_id in cohort_ids
+    }
     for instance in instances:
         if deadline_reached('index_fixed_assignments'):
             return _copy_state(state), scoring, debug
         for physician_id in state[instance.id]:
             if physician_id in cohort_ids and (instance.id, physician_id) not in movable_pairs:
                 external_indexes[physician_id].append(
-                    (instance.start_datetime, instance.end_datetime)
+                    (
+                        instance.start_datetime,
+                        instance.end_datetime,
+                        _required_rest_hours_after(
+                            minimum_rest_by_physician[physician_id], instance,
+                        ),
+                    )
                 )
 
     model = cp_model.CpModel()
@@ -7754,8 +7986,16 @@ def _solve_bounded_multi_physician_neighborhood(
                 right_var = variables.get((right_slot, physician_id))
                 if left_var is None or right_var is None:
                     continue
-                index = _AssignmentIntervalIndex()
-                index.append((left.start_datetime, left.end_datetime))
+                index = _AssignmentIntervalIndex(
+                    minimum_rest_by_physician[physician_id],
+                )
+                index.append((
+                    left.start_datetime,
+                    left.end_datetime,
+                    _required_rest_hours_after(
+                        minimum_rest_by_physician[physician_id], left,
+                    ),
+                ))
                 if index.conflicts(right, minimum_rest_by_physician[physician_id]):
                     model.add(left_var + right_var <= 1)
 
@@ -8833,28 +9073,36 @@ def _solve_bounded_multi_physician_neighborhood(
                 )
                 objective_terms.append(int(min_consecutive_penalty * 60) * missing)
 
-        # Recovery is an event rule: each too-early return is one violation,
-        # regardless of how many days short it is.
+        # Recovery severity is the number of configured days still missing.
+        # Only the earliest subsequent assignment/block is authoritative.
         days_after = _configured_positive_int(settings, 'days_off_after_night_block')
         days_after_weight = _configured_positive_penalty(
             settings, 'days_off_after_night_block_penalty_weight', Decimal('0'),
         )
         if days_after is not None and days_after_weight > 0:
             for day, block_end in block_ends.items():
-                nearby_non_night = model_or(
-                    [
-                        non_night_by_physician_date.get(
-                            (physician_id, day + timedelta(days=offset)), 0,
-                        )
-                        for offset in range(1, days_after + 1)
-                    ],
-                    f'non_night_within_{physician_id}_{day.isoformat()}',
-                )
-                violation = model_and(
-                    block_end, nearby_non_night,
-                    f'night_recovery_{physician_id}_{day.isoformat()}',
-                )
-                objective_terms.append(int(days_after_weight * 60) * violation)
+                earlier_non_night = []
+                for offset in range(1, days_after + 1):
+                    on_day = non_night_by_physician_date.get(
+                        (physician_id, day + timedelta(days=offset)), 0,
+                    )
+                    no_earlier = 1 - model_or(
+                        earlier_non_night,
+                        f'no_earlier_non_night_{physician_id}_{day.isoformat()}_{offset}',
+                    )
+                    first_on_day = model_and(
+                        on_day, no_earlier,
+                        f'first_non_night_{physician_id}_{day.isoformat()}_{offset}',
+                    )
+                    violation = model_and(
+                        block_end, first_on_day,
+                        f'night_recovery_{physician_id}_{day.isoformat()}_{offset}',
+                    )
+                    missing_days = days_after - (offset - 1)
+                    objective_terms.append(
+                        int(days_after_weight * missing_days * 60) * violation
+                    )
+                    earlier_non_night.append(on_day)
 
         days_before = _configured_positive_int(
             settings, 'days_off_before_next_night_shift',
@@ -8864,18 +9112,28 @@ def _solve_bounded_multi_physician_neighborhood(
         )
         if days_before is not None and days_before_weight > 0:
             for day, block_end in block_ends.items():
-                nearby_block_start = model_or(
-                    [
-                        block_starts.get(day + timedelta(days=offset), 0)
-                        for offset in range(2, days_before + 1)
-                    ],
-                    f'next_night_within_{physician_id}_{day.isoformat()}',
-                )
-                violation = model_and(
-                    block_end, nearby_block_start,
-                    f'next_night_recovery_{physician_id}_{day.isoformat()}',
-                )
-                objective_terms.append(int(days_before_weight * 60) * violation)
+                earlier_block_starts = []
+                for offset in range(2, days_before + 1):
+                    on_day = block_starts.get(
+                        day + timedelta(days=offset), 0,
+                    )
+                    no_earlier = 1 - model_or(
+                        earlier_block_starts,
+                        f'no_earlier_night_{physician_id}_{day.isoformat()}_{offset}',
+                    )
+                    first_on_day = model_and(
+                        on_day, no_earlier,
+                        f'first_night_{physician_id}_{day.isoformat()}_{offset}',
+                    )
+                    violation = model_and(
+                        block_end, first_on_day,
+                        f'next_night_recovery_{physician_id}_{day.isoformat()}_{offset}',
+                    )
+                    missing_days = days_before - (offset - 1)
+                    objective_terms.append(
+                        int(days_before_weight * missing_days * 60) * violation
+                    )
+                    earlier_block_starts.append(on_day)
 
     # Ordinary repair prefers assignment stability. During a diversified
     # restart, signed tie weights deliberately produce a different solution
@@ -10283,6 +10541,7 @@ def _report_violation_row(violation, violation_type=None):
         'request_weight': violation.get('request_weight'),
         'configured_limit': violation.get('configured_limit'),
         'actual_value': violation.get('actual_value'),
+        'severity_shortfall': violation.get('severity_shortfall'),
         'penalty_weight': violation.get('penalty_weight'),
         'penalty_amount': penalty_amount,
         'explanation': (
@@ -11280,7 +11539,6 @@ def _has_hard_invalids(scoring):
         validation.get(key, 0)
         for key in (
             'final_overlap_violations',
-            'final_rest_violations',
             'final_duplicate_violations',
             'final_overstaffed_violations',
             'final_inactive_physician_violations',
@@ -11461,12 +11719,14 @@ def evaluate_plateau_pairwise_swap(
         if not _is_instance_eligible(instance, physician_id, eligible_facilities_by_physician):
             return {'legal': False, 'reason': 'not_facility_eligible', 'invalid_side': side}
         intervals = _intervals_for_physician(
-            trial_state, instances_by_id, physician_id, exclude_instance_id=exclude_id,
+            trial_state,
+            instances_by_id,
+            physician_id,
+            exclude_instance_id=exclude_id,
+            minimum_rest_hours=minimum_rest_by_physician[physician_id],
         )
         if _overlaps(instance, intervals):
             return {'legal': False, 'reason': 'overlap', 'invalid_side': side}
-        if _rest_violation(instance, intervals, minimum_rest_by_physician[physician_id]):
-            return {'legal': False, 'reason': 'rest_violation', 'invalid_side': side}
     if legality_only:
         return {
             'legal': True,
@@ -11578,13 +11838,10 @@ def evaluate_plateau_reassignment(
         instances_by_id,
         new_physician_id,
         exclude_instance_id=instance_id,
+        minimum_rest_hours=minimum_rest_by_physician[new_physician_id],
     )
     if _overlaps(instance, intervals):
         return {'legal': False, 'reason': 'overlap'}
-    if _rest_violation(
-        instance, intervals, minimum_rest_by_physician[new_physician_id],
-    ):
-        return {'legal': False, 'reason': 'rest_violation'}
     if legality_only:
         return {
             'legal': True,
@@ -11727,14 +11984,10 @@ def evaluate_plateau_three_way_rotation(
         intervals = _intervals_for_physician(
             trial_state, instances_by_id, new_physician_id,
             exclude_instance_id=instance_id,
+            minimum_rest_hours=minimum_rest_by_physician[new_physician_id],
         )
         if _overlaps(instance, intervals):
             return {'legal': False, 'reason': 'overlap'}
-        if _rest_violation(
-            instance, intervals,
-            minimum_rest_by_physician[new_physician_id],
-        ):
-            return {'legal': False, 'reason': 'rest_violation'}
 
     incremental_delta = _selected_physician_score_delta(
         instances, physicians, state, trial_state, set(old_physician_ids),
@@ -13094,7 +13347,6 @@ def optimize_schedule_version(
                 validation.get(key, 0)
                 for key in (
                     'final_overlap_violations',
-                    'final_rest_violations',
                     'final_duplicate_violations',
                     'final_overstaffed_violations',
                     'final_inactive_physician_violations',
@@ -14811,15 +15063,10 @@ def optimize_schedule_version(
                 instances_by_id,
                 physician_id,
                 exclude_instance_id=exclude_instance_id,
+                minimum_rest_hours=minimum_rest_by_physician[physician_id],
             )
             if _overlaps(instance, intervals):
                 return 'overlap'
-            if _rest_violation(
-                instance,
-                intervals,
-                minimum_rest_by_physician[physician_id],
-            ):
-                return 'rest'
             return None
 
         def night_rule_rejection_category(trial_state, physician_ids_to_check):
@@ -14834,11 +15081,6 @@ def optimize_schedule_version(
                     continue
                 if violation['violation_type'] == 'MAX_CONSECUTIVE_NIGHTS':
                     return 'max_consecutive_nights'
-                if violation['violation_type'] in {
-                    'INSUFFICIENT_DAYS_OFF_AFTER_NIGHT_BEFORE_NON_NIGHT',
-                    'INSUFFICIENT_DAYS_OFF_AFTER_NIGHT_BEFORE_NEXT_NIGHT_BLOCK',
-                }:
-                    return 'recovery'
             return None
 
         def score_repair_trial(trial_state, checked_physician_ids, current_same_shift_score, debug_row):
@@ -14860,9 +15102,6 @@ def optimize_schedule_version(
             validation = trial_scoring['validation']
             if validation['final_overlap_violations']:
                 add_rejection(debug_row, 'overlap')
-                return None
-            if validation['final_rest_violations']:
-                add_rejection(debug_row, 'rest')
                 return None
             if trial_scoring['breakdown']['same_shift_score'] > current_same_shift_score:
                 add_rejection(debug_row, 'same_shift')
@@ -15286,8 +15525,14 @@ def optimize_schedule_version(
                             # assignment guard is overlap/rest (or an invalid
                             # source state). Keep the diagnostic reason explicit.
                             trial_intervals = [
-                                (instances_by_id[assigned_id].start_datetime,
-                                 instances_by_id[assigned_id].end_datetime)
+                                (
+                                    instances_by_id[assigned_id].start_datetime,
+                                    instances_by_id[assigned_id].end_datetime,
+                                    _required_rest_hours_after(
+                                        minimum_rest_by_physician[to_physician_id],
+                                        instances_by_id[assigned_id],
+                                    ),
+                                )
                                 for assigned_id, assigned_physician_ids in state.items()
                                 for assigned_physician_id in assigned_physician_ids
                                 if assigned_physician_id == to_physician_id
@@ -15295,10 +15540,7 @@ def optimize_schedule_version(
                             ]
                             reason = (
                                 'overlap' if _overlaps(instance, trial_intervals)
-                                else 'rest' if _rest_violation(
-                                    instance, trial_intervals,
-                                    minimum_rest_by_physician[to_physician_id],
-                                ) else 'illegal_or_locked_move'
+                                else 'illegal_or_locked_move'
                             )
                             record_minimum_rejection(reason, physician_name)
                             continue

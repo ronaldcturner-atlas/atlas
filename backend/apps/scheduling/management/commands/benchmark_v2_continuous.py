@@ -934,28 +934,30 @@ class Command(BaseCommand):
                 float(transition['authoritative_official_delta'])
                 - predicted_delta
             ) > 0.0001:
+                failure_details = {
+                    'kind': 'transition_delta_divergence',
+                    'predicted_delta': predicted_delta,
+                    'authoritative_delta': float(
+                        transition['authoritative_official_delta']
+                    ),
+                    'difference': (
+                        float(transition['authoritative_official_delta'])
+                        - predicted_delta
+                    ),
+                    'transition': transition_diagnostic(transition),
+                    'schedule_fingerprint': fingerprint,
+                    'accepted_transitions': accepted_transition_count,
+                    'current_operation_chain': list(current_swaps),
+                    'transitions_since_last_checkpoint': list(
+                        rolling_transitions
+                    ),
+                }
                 update_diagnostic_state(
                     phase='checkpoint_failure',
                     runtime_seconds=float(runtime_clock() - started),
-                    failure={
-                        'kind': 'transition_delta_divergence',
-                        'predicted_delta': predicted_delta,
-                        'authoritative_delta': float(
-                            transition['authoritative_official_delta']
-                        ),
-                        'difference': (
-                            float(transition['authoritative_official_delta'])
-                            - predicted_delta
-                        ),
-                        'transition': transition_diagnostic(transition),
-                        'schedule_fingerprint': fingerprint,
-                        'accepted_transitions': accepted_transition_count,
-                        'current_operation_chain': list(current_swaps),
-                        'transitions_since_last_checkpoint': list(
-                            rolling_transitions
-                        ),
-                    },
+                    failure=failure_details,
                 )
+                self.stderr.write(json.dumps(failure_details, sort_keys=True))
                 raise CommandError(
                     'The compiled v2 transition delta diverged from the '
                     'authoritative checkpoint.'

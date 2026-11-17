@@ -70,12 +70,18 @@ class ScreeningRunner(ScaleCommand):
         instances = list(version.shift_instances.select_related('shift_template').order_by('start_datetime', 'id'))
         by_id = {x.id: x for x in instances}
         state = defaultdict(list)
-        indices = {pid: optimizer._AssignmentIntervalIndex() for pid in physicians}
+        rest = optimizer._minimum_rest_hours(contract)
+        indices = {
+            pid: optimizer._AssignmentIntervalIndex(rest) for pid in physicians
+        }
         for sid, pid in ScheduleShiftAssignment.objects.filter(shift_instance__schedule_version=version).values_list('shift_instance_id', 'physician_id'):
             state[sid].append(pid)
-            indices[pid].append((by_id[sid].start_datetime, by_id[sid].end_datetime))
+            indices[pid].append((
+                by_id[sid].start_datetime,
+                by_id[sid].end_datetime,
+                optimizer._required_rest_hours_after(rest, by_id[sid]),
+            ))
         rows = []
-        rest = optimizer._minimum_rest_hours(contract)
         for index, instance in enumerate(instances):
             if self.starting_point == 'partial' and index % 3 == 0:
                 continue
@@ -87,7 +93,11 @@ class ScreeningRunner(ScaleCommand):
                 if pid in state[instance.id] or indices[pid].conflicts(instance, rest):
                     continue
                 state[instance.id].append(pid)
-                indices[pid].append((instance.start_datetime, instance.end_datetime))
+                indices[pid].append((
+                    instance.start_datetime,
+                    instance.end_datetime,
+                    optimizer._required_rest_hours_after(rest, instance),
+                ))
                 rows.append(ScheduleShiftAssignment(shift_instance=instance, physician_id=pid,
                     optimizer_run=source, assignment_source=ScheduleShiftAssignment.AssignmentSource.OPTIMIZER))
         ScheduleShiftAssignment.objects.bulk_create(rows, batch_size=1000)

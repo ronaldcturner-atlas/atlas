@@ -143,7 +143,7 @@ class Command(BaseCommand):
         report = optimizer.build_violation_report(version, optimizer_run=run)
         audit_seconds = monotonic() - audit_started
         hard_fields = (
-            'final_overlap_violations', 'final_rest_violations',
+            'final_overlap_violations',
             'final_duplicate_violations', 'final_overstaffed_violations',
             'final_inactive_physician_violations', 'final_facility_ineligible_violations',
         )
