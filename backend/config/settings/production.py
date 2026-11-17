@@ -27,6 +27,9 @@ def required_environment_value(name):
 SECRET_KEY = required_environment_value('SECRET_KEY')
 if SECRET_KEY == 'unsafe-secret-key' or len(SECRET_KEY) < 50:
     raise ImproperlyConfigured('SECRET_KEY must be a strong, unique value of at least 50 characters.')
+ATLAS_CALENDAR_SYNC_ENCRYPTION_KEY = required_environment_value(
+    'ATLAS_CALENDAR_SYNC_ENCRYPTION_KEY'
+)
 
 railway_public_domain = os.environ.get('RAILWAY_PUBLIC_DOMAIN', '').strip()
 railway_private_domain = os.environ.get('RAILWAY_PRIVATE_DOMAIN', '').strip()
@@ -42,6 +45,10 @@ if '*' in ALLOWED_HOSTS:
 frontend_origins = env_list('FRONTEND_ORIGINS')
 CORS_ALLOWED_ORIGINS = env_list('CORS_ALLOWED_ORIGINS') or frontend_origins
 CSRF_TRUSTED_ORIGINS = env_list('CSRF_TRUSTED_ORIGINS') or frontend_origins
+ATLAS_PUBLIC_APPLICATION_URL = os.environ.get(
+    'ATLAS_PUBLIC_APPLICATION_URL',
+    frontend_origins[0] if frontend_origins else 'https://www.atlasscheduling.com',
+).rstrip('/')
 if railway_public_domain:
     backend_origin = f'https://{railway_public_domain}'
     if backend_origin not in CSRF_TRUSTED_ORIGINS:

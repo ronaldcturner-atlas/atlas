@@ -1,8 +1,8 @@
 import React from 'react'
 
 type SidebarProps = {
-  activeView: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'org-setup'
-  onSelectView: (view: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'org-setup') => void
+  activeView: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'calendar-sync' | 'org-setup'
+  onSelectView: (view: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'calendar-sync' | 'org-setup') => void
   userView: boolean
   canManageOrganization: boolean
   canViewRoles: boolean
@@ -131,6 +131,7 @@ export default function Sidebar({ activeView, onSelectView, userView, canManageO
           <span className="nav-label">Users</span>
         </button>
         <button type="button" className={activeView === 'notifications' ? 'active' : ''} onClick={() => onSelectView('notifications')} title="Notifications"><span className="nav-icon" aria-hidden="true">✉</span><span className="nav-label">Notifications</span></button>
+        <button type="button" className={activeView === 'calendar-sync' ? 'active' : ''} onClick={() => onSelectView('calendar-sync')} title="Calendar Sync"><span className="nav-icon" aria-hidden="true">↻</span><span className="nav-label">Calendar Sync</span></button>
         {!userView && canManageOrgSetup && <button type="button" className={activeView === 'org-setup' ? 'active' : ''} onClick={() => onSelectView('org-setup')} title="Org Setup"><span className="nav-icon" aria-hidden="true">⇧</span><span className="nav-label">Org Setup</span></button>}
       </nav>
       {activeView === 'my-schedule' && (

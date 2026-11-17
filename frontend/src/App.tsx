@@ -5,6 +5,7 @@ import { ProtectedRoute } from './contexts/ProtectedRoute'
 import Dashboard from './components/Dashboard'
 import ChangePassword from './components/ChangePassword'
 import NotificationsView from './components/NotificationsView'
+import CalendarSyncView from './components/CalendarSyncView'
 import MobileNavigationPreview from './components/MobileNavigationPreview'
 import { useAuth } from './contexts/AuthContext'
 import { useLocation } from 'react-router-dom'
@@ -31,6 +32,7 @@ function AuthenticatedApplication() {
   const isMobileApplication = useMobileApplication()
   if (user?.must_change_password) return <ChangePassword required />
   if (location.pathname === '/notifications' && isMobileApplication) return <main style={{ padding: 16 }}><a href="/">Back to schedule</a><h1>Notifications</h1><NotificationsView /></main>
+  if (location.pathname === '/calendar-sync' && isMobileApplication) return <main style={{ padding: 16 }}><a href="/">Back to schedule</a><h1>Calendar Sync</h1><CalendarSyncView /></main>
   if (location.pathname === '/mobile-preview' || isMobileApplication) return <MobileNavigationPreview />
   return <Dashboard />
 }

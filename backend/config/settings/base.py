@@ -93,6 +93,7 @@ INSTALLED_APPS = [
     "apps.facilities",
     "apps.scheduling",
     "apps.notifications",
+    "apps.calendar_sync",
 ]
 
 MIDDLEWARE = [
@@ -169,6 +170,10 @@ LOCAL_FRONTEND_ORIGINS = (
     "http://127.0.0.1:5173,http://127.0.0.1:5174"
 )
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", LOCAL_FRONTEND_ORIGINS)
+ATLAS_PUBLIC_APPLICATION_URL = os.environ.get(
+    'ATLAS_PUBLIC_APPLICATION_URL',
+    CORS_ALLOWED_ORIGINS[0] if CORS_ALLOWED_ORIGINS else 'http://localhost:5173',
+).rstrip('/')
 
 # Allow credentials in CORS requests (needed for session auth)
 CORS_ALLOW_CREDENTIALS = True
@@ -200,3 +205,11 @@ ATLAS_EMAIL_LIVE_RUNTIME = False
 ATLAS_EMAIL_ENABLED = env_bool('ATLAS_EMAIL_ENABLED', False)
 ATLAS_EMAIL_ALL_USERS_APPROVED = env_bool('ATLAS_EMAIL_ALL_USERS_APPROVED', False)
 ATLAS_NOTIFICATION_OWNER_IDS = env_list('ATLAS_NOTIFICATION_OWNER_IDS')
+
+# One-way personal calendar sync. OAuth credentials are intentionally absent
+# from local development; provider adapters are exercised with mocked HTTP.
+ATLAS_CALENDAR_SYNC_ENCRYPTION_KEY = os.environ.get('ATLAS_CALENDAR_SYNC_ENCRYPTION_KEY', '').strip()
+ATLAS_GOOGLE_CALENDAR_CLIENT_ID = os.environ.get('ATLAS_GOOGLE_CALENDAR_CLIENT_ID', '').strip()
+ATLAS_GOOGLE_CALENDAR_CLIENT_SECRET = os.environ.get('ATLAS_GOOGLE_CALENDAR_CLIENT_SECRET', '').strip()
+ATLAS_MICROSOFT_CALENDAR_CLIENT_ID = os.environ.get('ATLAS_MICROSOFT_CALENDAR_CLIENT_ID', '').strip()
+ATLAS_MICROSOFT_CALENDAR_CLIENT_SECRET = os.environ.get('ATLAS_MICROSOFT_CALENDAR_CLIENT_SECRET', '').strip()

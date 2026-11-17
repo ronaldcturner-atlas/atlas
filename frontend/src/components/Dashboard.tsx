@@ -16,10 +16,11 @@ import OrganizationView from './OrganizationView'
 import RolesView from './RolesView'
 import UserDirectoryView from './UserDirectoryView'
 import NotificationsView from './NotificationsView'
+import CalendarSyncView from './CalendarSyncView'
 import OrgSetupView from './OrgSetupView'
 import { useAuth } from '../contexts/AuthContext'
 
-type AppView = 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'org-setup'
+type AppView = 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'calendar-sync' | 'org-setup'
 
 const VIEW_PATHS: Record<AppView, string> = {
   'my-schedule': '/',
@@ -32,11 +33,13 @@ const VIEW_PATHS: Record<AppView, string> = {
   roles: '/roles',
   organization: '/organization',
   notifications: '/notifications',
+  'calendar-sync': '/calendar-sync',
   'org-setup': '/support/org-setup',
 }
 
 function viewFromPath(pathname: string): AppView | null {
   if (pathname === '/notifications') return 'notifications'
+  if (pathname === '/calendar-sync') return 'calendar-sync'
   if (pathname === '/support/org-setup' || pathname === '/support/user-onboarding') return 'org-setup'
   if (pathname === '/') {
     return 'my-schedule'
@@ -130,6 +133,8 @@ export default function Dashboard() {
       ? 'Schedule'
       : activeView === 'notifications'
       ? 'Notifications'
+      : activeView === 'calendar-sync'
+      ? 'Calendar Sync'
       : activeView === 'org-setup'
       ? 'ATLAS Support · Org Setup'
       : activeView === 'stats'
@@ -209,6 +214,7 @@ export default function Dashboard() {
           )}
           {activeView === 'my-schedule' && <Calendar shiftsRefreshToken={shiftsRefreshToken} forceUserView={effectiveUserView} />}
           {activeView === 'notifications' && <NotificationsView />}
+          {activeView === 'calendar-sync' && <CalendarSyncView />}
           {!effectiveUserView && activeView === 'org-setup' && user?.can_manage_org_setup && <OrgSetupView />}
           {activeView === 'stats' && <StatsView limitedToHours={effectiveUserView} />}
           {!effectiveUserView && canManageShiftTemplates && activeView === 'shift-builder' && <ShiftsView />}

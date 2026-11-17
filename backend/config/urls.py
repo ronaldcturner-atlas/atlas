@@ -9,4 +9,5 @@ urlpatterns = [
     path("api/", include("apps.facilities.urls")),
     path("api/", include("apps.scheduling.urls")),
     path("api/notifications/", include("apps.notifications.urls")),
+    path("api/calendar-sync/", include("apps.calendar_sync.urls")),
 ]

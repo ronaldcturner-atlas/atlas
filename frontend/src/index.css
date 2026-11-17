@@ -2238,3 +2238,15 @@ select option {
   .schedule-import-destination, .schedule-import-mappings, .schedule-import-mappings.calendar-grid { grid-template-columns: 1fr; }
   .schedule-import-profile-row { align-items: stretch; flex-direction: column; }
 }
+.calendar-sync-page { max-width: 1040px; }
+.calendar-sync-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin: 20px 0; }
+.calendar-sync-card { border: 1px solid #d8e1e8; border-radius: 12px; padding: 18px; background: #fff; }
+.calendar-sync-card h2 { margin-top: 0; }
+.calendar-sync-card label { display: grid; gap: 5px; margin: 12px 0; }
+.calendar-sync-card input { min-width: 0; padding: 9px; border: 1px solid #afbfcb; border-radius: 6px; }
+.calendar-sync-error { color: #9f1d20; white-space: pre-wrap; }
+.calendar-sync-success { color: #176b3a; }
+.calendar-feed-card { margin: 16px 0; }
+.calendar-feed-row { display: flex; gap: 8px; margin-bottom: 12px; }
+.calendar-feed-row input { flex: 1; }
+@media (max-width: 640px) { .calendar-feed-row { flex-direction: column; } }

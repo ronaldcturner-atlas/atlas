@@ -563,6 +563,16 @@ The mobile surface never substitutes demonstration schedule data when authoritat
 
 Other destinations or controls that have not been connected to an authoritative API remain preview-only. A visible mobile control is not evidence that its persistence or backend workflow is complete.
 
+## Personal Calendar Sync
+
+Atlas provides two read-only ways for each authenticated user to view that user's own authoritative Live Schedule outside Atlas. The existing private `.ics` subscription remains available through a rotatable bearer URL. Direct one-way connections are supported for Google Calendar, Outlook, and iCloud. Each direct connection creates or reuses a separate calendar named **Atlas Shifts**; Atlas never writes these shifts into the provider's primary calendar, and an edit made in an external calendar never changes Atlas.
+
+The only source for both the private feed and direct sync is the user's current authoritative published assignment. BUILD and PREVIEW Runs, inactive historical Runs, superseded published blocks, suppressed dated occurrences, and another user's assignments are excluded. Publication adds the applicable assignments. A completed trade or pickup, scheduler reassignment, opening/refilling a shift, split/recombine, deletion, Backdate Shift change, or actual start/end-time change reconciles the affected users so removed ownership deletes the old external event and current ownership creates or updates the new event. A full reconciliation, rather than an external-calendar edit, resolves drift.
+
+Direct provider work is durable and asynchronous. A committed Live Schedule mutation queues the affected connected users; a calendar-sync worker reconciles their complete desired event set with retry and visible error state. Scheduling writes do not wait on a provider and are not rolled back because Google, Microsoft, or Apple is unavailable. Provider calendars and event identifiers are mapped in dedicated integration records. OAuth refresh tokens and iCloud app-specific passwords are encrypted at rest and are never returned by the API. Google uses its app-created-calendar OAuth scope; Outlook uses delegated calendar read/write authorization; iCloud uses CalDAV with an Apple app-specific password, never the user's primary Apple Account password.
+
+Local development has no provider client credentials and must not contact a real user's calendar. Adapter tests use mocked provider responses. Production activation requires an explicit stable calendar-encryption key, registered Google and Microsoft OAuth clients with callback URLs for the authoritative `mobile-beta` service, the calendar-sync worker, and controlled acceptance testing. These local changes do not authorize deployment or provider activation.
+
 ## Email Notifications
 
 Approved notification policy and implementation boundaries are maintained in [`email-notifications.md`](email-notifications.md). They cover personal trade/pickup requests and outcomes, scheduler-selected published assignment notices, required schedule-request windows (including three-day and one-day reminders), permission-controlled Urgent messages, global mode and exact-address beta approvals, scoped administration, durable outbox/recovery, retry/expiration, six-month history, and failed-send review.
