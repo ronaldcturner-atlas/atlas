@@ -53,6 +53,7 @@ function viewFromPath(pathname: string): AppView | null {
   if (
     pathname === '/schedule-blocks'
     || /^\/schedule-blocks\/\d+\/requests$/.test(pathname)
+    || /^\/schedule-blocks\/\d+\/approvals$/.test(pathname)
     || /^\/schedule-blocks\/\d+\/users$/.test(pathname)
     || /^\/schedule-blocks\/\d+\/build$/.test(pathname)
     || /^\/schedule-versions\/\d+\/violations$/.test(pathname)
@@ -84,6 +85,8 @@ export default function Dashboard() {
   const activeView = viewFromPath(location.pathname) ?? 'my-schedule'
   const requestBuilderMatch = location.pathname.match(/^\/schedule-blocks\/(\d+)\/requests$/)
   const requestBlockId = requestBuilderMatch ? Number(requestBuilderMatch[1]) : null
+  const approvalMatch = location.pathname.match(/^\/schedule-blocks\/(\d+)\/approvals$/)
+  const approvalBlockId = approvalMatch ? Number(approvalMatch[1]) : null
   const buildWorkspaceMatch = location.pathname.match(/^\/schedule-blocks\/(\d+)\/build$/)
   const buildBlockId = buildWorkspaceMatch ? Number(buildWorkspaceMatch[1]) : null
   const blockUsersMatch = location.pathname.match(/^\/schedule-blocks\/(\d+)\/users$/)
@@ -129,6 +132,8 @@ export default function Dashboard() {
       ? 'Optimizer Violation Report'
       : requestBlockId !== null
       ? 'Request Builder'
+      : approvalBlockId !== null
+      ? 'Schedule Block Approvals'
       : activeView === 'my-schedule'
       ? 'Schedule'
       : activeView === 'notifications'
@@ -239,8 +244,11 @@ export default function Dashboard() {
               requestUserView={effectiveUserView}
               previewPhysicianId={effectiveUserView ? user?.physician_id ?? null : null}
               requestBlockId={requestBlockId}
+              approvalBlockId={approvalBlockId}
               onOpenRequests={(blockId) => navigate(`/schedule-blocks/${blockId}/requests`)}
               onCloseRequests={() => navigate('/schedule-blocks')}
+              onOpenApprovals={(blockId) => navigate(`/schedule-blocks/${blockId}/approvals`)}
+              onCloseApprovals={() => navigate('/schedule-blocks')}
               onOpenBuild={(blockId) => navigate(`/schedule-blocks/${blockId}/build`)}
               onOpenUsers={(blockId) => navigate(`/schedule-blocks/${blockId}/users`)}
             />

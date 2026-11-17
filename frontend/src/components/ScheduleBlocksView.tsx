@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import RequestBuilderView from './RequestBuilderView'
+import ScheduleBlockApprovalsView from './ScheduleBlockApprovalsView'
 import { API_BASE } from '../api'
 
 type BuildStatus = 'PRE_BUILD' | 'BUILD' | 'PREVIEW' | 'ARCHIVE'
@@ -33,6 +34,8 @@ type ScheduleBlock = {
   can_publish_schedule: boolean
   can_unpublish_schedule: boolean
   can_backdate_shifts: boolean
+  can_approve_trades: boolean
+  pending_approval_count: number
   my_requests?: Array<{
     id: number
     date: string
@@ -91,8 +94,11 @@ type ScheduleBlocksViewProps = {
   requestUserView?: boolean
   previewPhysicianId?: number | null
   requestBlockId?: number | null
+  approvalBlockId?: number | null
   onOpenRequests?: (blockId: number) => void
   onCloseRequests?: () => void
+  onOpenApprovals?: (blockId: number) => void
+  onCloseApprovals?: () => void
   onOpenBuild?: (blockId: number) => void
   onOpenUsers?: (blockId: number) => void
 }
@@ -252,8 +258,11 @@ export default function ScheduleBlocksView({
   requestUserView = false,
   previewPhysicianId = null,
   requestBlockId = null,
+  approvalBlockId = null,
   onOpenRequests,
   onCloseRequests,
+  onOpenApprovals,
+  onCloseApprovals,
   onOpenBuild,
   onOpenUsers,
 }: ScheduleBlocksViewProps) {
@@ -277,7 +286,7 @@ export default function ScheduleBlocksView({
   const [isReadOnlyOpen, setIsReadOnlyOpen] = useState(false)
   const [formState, setFormState] = useState<ScheduleBlockFormState>(defaultFormState)
   const [openedBlock, setOpenedBlock] = useState<ScheduleBlock | null>(null)
-  const [activeModalTab, setActiveModalTab] = useState<'details' | 'requests'>('details')
+  const [activeModalTab, setActiveModalTab] = useState<'details' | 'requests' | 'approvals'>('details')
   const [backdateBlock, setBackdateBlock] = useState<ScheduleBlock | null>(null)
   const [backdateContext, setBackdateContext] = useState<BackdateContext | null>(null)
   const [backdateTemplateIds, setBackdateTemplateIds] = useState<number[]>([])
@@ -294,7 +303,7 @@ export default function ScheduleBlocksView({
 
       const [response, domainsResponse, managedDomainsResponse] = await Promise.all([
         fetch(`${API_BASE}/schedule-blocks/`, { credentials: 'include' }),
-        fetch(`${API_BASE}/domains/?active=true&permissions=manage_build_workspace,administer_requests,submit_own_requests,view_preview`, { credentials: 'include' }),
+        fetch(`${API_BASE}/domains/?active=true&permissions=manage_build_workspace,administer_requests,submit_own_requests,view_preview,approve_pickups_trades`, { credentials: 'include' }),
         fetch(`${API_BASE}/domains/?active=true&permission=manage_build_workspace`, { credentials: 'include' }),
       ])
 
@@ -342,9 +351,10 @@ export default function ScheduleBlocksView({
   useEffect(() => {
     if (!domains.length) return
 
-    const requestedBlock = requestBlockId === null
+    const linkedBlockId = requestBlockId ?? approvalBlockId
+    const requestedBlock = linkedBlockId === null
       ? null
-      : blocks.find((block) => block.id === requestBlockId) ?? null
+      : blocks.find((block) => block.id === linkedBlockId) ?? null
     if (requestedBlock) {
       setSelectedRegionId(requestedBlock.region)
       setSelectedDomainId(requestedBlock.domain)
@@ -360,7 +370,7 @@ export default function ScheduleBlocksView({
       : eligibleDomains[0]?.id ?? null
     if (regionId !== selectedRegionId) setSelectedRegionId(regionId)
     if (domainId !== selectedDomainId) setSelectedDomainId(domainId)
-  }, [blocks, domains, regions, requestBlockId, selectedDomainId, selectedRegionId])
+  }, [approvalBlockId, blocks, domains, regions, requestBlockId, selectedDomainId, selectedRegionId])
 
   useEffect(() => {
     if (selectedRegionId) window.sessionStorage.setItem(SCHEDULE_BLOCK_REGION_KEY, String(selectedRegionId))
@@ -410,6 +420,35 @@ export default function ScheduleBlocksView({
     setIsModalOpen(true)
   }, [blocks, requestBlockId])
 
+  useEffect(() => {
+    if (approvalBlockId === null) {
+      if (activeModalTab === 'approvals') {
+        setIsModalOpen(false)
+        setEditingBlockId(null)
+        setIsReadOnlyOpen(false)
+        setOpenedBlock(null)
+        setActiveModalTab('details')
+        setFormState(defaultFormState)
+      }
+      return
+    }
+
+    const block = blocks.find((item) => item.id === approvalBlockId)
+    if (!block) return
+
+    setEditingBlockId(block.id)
+    setIsReadOnlyOpen(block.build_status === 'ARCHIVE')
+    setOpenedBlock(block)
+    setActiveModalTab('approvals')
+    setFormState({
+      start_date: block.start_date,
+      end_date: block.end_date,
+      request_open_datetime: toLocalDatetimeInputValue(block.request_open_datetime),
+      request_close_datetime: toLocalDatetimeInputValue(block.request_close_datetime),
+    })
+    setIsModalOpen(true)
+  }, [approvalBlockId, blocks])
+
   const sortedBlocks = useMemo(() => {
     const newestScheduleFirst = (left: ScheduleBlock, right: ScheduleBlock) => (
       right.start_date.localeCompare(left.start_date)
@@ -454,7 +493,7 @@ export default function ScheduleBlocksView({
     setIsModalOpen(true)
   }
 
-  const openBlock = (block: ScheduleBlock, readOnly = false, initialTab: 'details' | 'requests' = 'details') => {
+  const openBlock = (block: ScheduleBlock, readOnly = false, initialTab: 'details' | 'requests' | 'approvals' = 'details') => {
     setEditingBlockId(block.id)
     setIsReadOnlyOpen(readOnly || block.build_status === 'ARCHIVE')
     setOpenedBlock(block)
@@ -469,16 +508,16 @@ export default function ScheduleBlocksView({
   }
 
   const closeModal = () => {
-    const shouldReturnToScheduleBlocks = activeModalTab === 'requests' && requestBlockId !== null
+    const shouldCloseRequests = activeModalTab === 'requests' && requestBlockId !== null
+    const shouldCloseApprovals = activeModalTab === 'approvals' && approvalBlockId !== null
     setIsModalOpen(false)
     setEditingBlockId(null)
     setIsReadOnlyOpen(false)
     setOpenedBlock(null)
     setActiveModalTab('details')
     setFormState(defaultFormState)
-    if (shouldReturnToScheduleBlocks) {
-      onCloseRequests?.()
-    }
+    if (shouldCloseRequests) onCloseRequests?.()
+    if (shouldCloseApprovals) onCloseApprovals?.()
   }
 
   const openRequests = (block: ScheduleBlock) => {
@@ -487,6 +526,14 @@ export default function ScheduleBlocksView({
       return
     }
     openBlock(block, block.build_status === 'ARCHIVE', 'requests')
+  }
+
+  const openApprovals = (block: ScheduleBlock) => {
+    if (onOpenApprovals) {
+      onOpenApprovals(block.id)
+      return
+    }
+    openBlock(block, block.build_status === 'ARCHIVE', 'approvals')
   }
 
   const saveBlock = async () => {
@@ -915,6 +962,15 @@ export default function ScheduleBlocksView({
                         Requests
                       </button>
                     )}
+                    {block.can_approve_trades && (
+                      <button
+                        type="button"
+                        className={block.pending_approval_count ? 'schedule-block-approvals-pending' : ''}
+                        onClick={() => openApprovals(block)}
+                      >
+                        Approvals{block.pending_approval_count ? ` (${block.pending_approval_count})` : ''}
+                      </button>
+                    )}
                     {block.can_manage_build_workspace && (block.build_status === 'PRE_BUILD' || block.build_status === 'BUILD') && (
                       <>
                         <button type="button" onClick={() => openBlock(block)}>Edit Dates</button>
@@ -1111,6 +1167,8 @@ export default function ScheduleBlocksView({
                   ? 'Create New Schedule Block'
                   : activeModalTab === 'requests'
                     ? 'Schedule Block Requests'
+                    : activeModalTab === 'approvals'
+                      ? 'Schedule Block Approvals'
                     : isReadOnlyOpen
                       ? 'Schedule Block (View Only)'
                       : 'Edit Schedule Block'}
@@ -1125,6 +1183,9 @@ export default function ScheduleBlocksView({
                     setActiveModalTab('details')
                     if (requestBlockId !== null) {
                       onCloseRequests?.()
+                    }
+                    if (approvalBlockId !== null) {
+                      onCloseApprovals?.()
                     }
                   }}
                 >
@@ -1143,6 +1204,21 @@ export default function ScheduleBlocksView({
                 >
                   Requests
                 </button>
+                {openedBlock?.can_approve_trades && (
+                  <button
+                    type="button"
+                    className={`${activeModalTab === 'approvals' ? 'active' : ''}${openedBlock.pending_approval_count ? ' has-pending' : ''}`}
+                    onClick={() => {
+                      if (editingBlockId !== null && onOpenApprovals) {
+                        onOpenApprovals(editingBlockId)
+                      } else {
+                        setActiveModalTab('approvals')
+                      }
+                    }}
+                  >
+                    Approvals{openedBlock.pending_approval_count ? ` (${openedBlock.pending_approval_count})` : ''}
+                  </button>
+                )}
               </div>
             )}
             <div className="shift-modal-body">
@@ -1245,10 +1321,13 @@ export default function ScheduleBlocksView({
                   }}
                 />
               )}
+              {activeModalTab === 'approvals' && openedBlock && (
+                <ScheduleBlockApprovalsView blockId={openedBlock.id} onChanged={() => void fetchBlocks()} />
+              )}
             </div>
             <div className="shift-modal-actions">
               <button className="secondary" type="button" onClick={closeModal}>
-                {activeModalTab === 'requests' ? 'Back to Schedule Blocks' : 'Close'}
+                {activeModalTab === 'requests' || activeModalTab === 'approvals' ? 'Back to Schedule Blocks' : 'Close'}
               </button>
               {activeModalTab === 'details' && !isReadOnlyOpen && (
                 <button type="button" onClick={saveBlock} disabled={isSaving}>

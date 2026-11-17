@@ -48,6 +48,7 @@ urlpatterns = [
     path("stats-groups/<int:group_id>/", api.stats_group_detail, name="stats_group_detail"),
     path("schedule-blocks/", api.schedule_blocks_list_create, name="schedule_blocks_list_create"),
     path("schedule-blocks/<int:block_id>/", api.schedule_block_detail, name="schedule_block_detail"),
+    path("schedule-blocks/<int:block_id>/approvals/", api.schedule_block_approvals, name="schedule_block_approvals"),
     path("schedule-blocks/<int:block_id>/users/", api.schedule_block_users, name="schedule_block_users"),
     path("schedule-blocks/<int:block_id>/users/<int:physician_id>/partial/", api.schedule_block_partial_user, name="schedule_block_partial_user"),
     path("schedule-blocks/<int:block_id>/build/", api.schedule_block_build_context, name="schedule_block_build_context"),

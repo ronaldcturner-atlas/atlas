@@ -29,6 +29,13 @@ def assignment_description(assignment):
             f' to {instance.end_datetime.astimezone(zone):%Y-%m-%d %H:%M %Z}')
 
 
+def trade_schedule_block_id(trade):
+    if trade.open_shift_instance_id:
+        return trade.open_shift_instance.schedule_block_id
+    assignment = trade.offered_assignment or trade.requested_assignment
+    return assignment.shift_instance.schedule_block_id if assignment else None
+
+
 def collect_trades():
     config = NotificationControl.objects.filter(pk=1).first()
     if not config:
@@ -39,7 +46,11 @@ def collect_trades():
         notification_key=Concat(Value('trade/'), Cast('pk', CharField()), Value('/'), F('status'))).annotate(
         already_recorded=Exists(NotificationEvent.objects.filter(key=OuterRef('notification_key')))).filter(already_recorded=False).select_related(
         'domain__region__organization', 'requester__user', 'recipient__user',
-        'offered_assignment__shift_instance__facility', 'requested_assignment__shift_instance__facility')
+        'offered_assignment__shift_instance__facility',
+        'offered_assignment__shift_instance__schedule_block',
+        'requested_assignment__shift_instance__facility',
+        'requested_assignment__shift_instance__schedule_block',
+        'open_shift_instance__facility', 'open_shift_instance__schedule_block')
     for trade in trades.iterator(chunk_size=100):
         if trade.note == 'Direct scheduler/admin swap.' or not trade.domain_id:
             continue
@@ -60,6 +71,12 @@ def collect_trades():
             kind = 'pickup_denied' if trade.trade_type == 'PICKUP' else 'trade_declined'
         if not kind:
             continue
+        block_id = trade_schedule_block_id(trade)
+        path = (
+            f'/schedule-blocks/{block_id}/approvals'
+            if trade.status == 'PENDING_SCHEDULER' and block_id
+            else '/?trade_requests=open'
+        )
         description = '\n'.join(filter(None, [
             assignment_description(trade.offered_assignment),
             assignment_description(trade.requested_assignment),
@@ -90,7 +107,7 @@ def collect_trades():
                 expires = min(starts)
         record_event(key=f'trade/{trade.pk}/{trade.status}', kind=kind, domain=trade.domain,
             recipients=recipients, payload={'title': title, 'recipient_descriptions': recipient_descriptions,
-            'description': description, 'path': '/'}, expires_at=expires,
+            'description': description, 'path': path}, expires_at=expires,
             source_type='trade', source_id=trade.pk, required_status=trade.status if pending else '', occurred_at=trade.updated_at)
 
 

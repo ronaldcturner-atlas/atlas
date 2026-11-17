@@ -254,7 +254,9 @@ export default function MobileNavigationPreview() {
   ))
   const [showMore, setShowMore] = React.useState(false)
   const [showScope, setShowScope] = React.useState(false)
-  const [showTradeRequests, setShowTradeRequests] = React.useState(false)
+  const [showTradeRequests, setShowTradeRequests] = React.useState(() => (
+    new URLSearchParams(window.location.search).get('trade_requests') === 'open'
+  ))
   const [selectedShift, setSelectedShift] = React.useState<SelectedPreviewShift | null>(null)
   const [shiftWorkflow, setShiftWorkflow] = React.useState<ShiftWorkflow | null>(null)
   const [postingMode, setPostingMode] = React.useState<'pickup' | 'trade'>('pickup')

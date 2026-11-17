@@ -197,6 +197,10 @@ class WorkflowNotificationTests(TestCase):
         self.fixture.setUp()
         self.f = self.fixture
         self.client = self.f.client
+        NotificationControl.objects.update_or_create(
+            pk=1,
+            defaults={'mode': 'BETA', 'application_url': 'https://app.example.com'},
+        )
         DomainNotificationSettings.objects.create(domain=self.f.domain, timezone='America/New_York').approvers.add(self.f.scheduler_user)
 
     def test_posted_pickup_denial_notifies_both_and_only_approver_gets_request(self):
@@ -212,12 +216,15 @@ class WorkflowNotificationTests(TestCase):
         collect_trades()
         event = NotificationEvent.objects.get(kind='approval_requested')
         self.assertEqual(event.recipient_ids, [f.scheduler_user.pk])
+        self.assertEqual(event.payload['path'], f'/schedule-blocks/{f.block.pk}/approvals')
         self.assertFalse(NotificationEvent.objects.filter(kind='trade_proposed').exists())
         self.client.force_authenticate(f.scheduler_user)
         denied = self.client.post(f"/api/shift-trades/{response.json()['id']}/reject/", {}, format='json')
         self.assertEqual(denied.status_code, 200)
         collect_trades()
-        self.assertCountEqual(NotificationEvent.objects.get(kind='pickup_denied').recipient_ids, [f.owner_user.pk, f.requester_user.pk])
+        denied_event = NotificationEvent.objects.get(kind='pickup_denied')
+        self.assertCountEqual(denied_event.recipient_ids, [f.owner_user.pk, f.requester_user.pk])
+        self.assertEqual(denied_event.payload['path'], '/?trade_requests=open')
         f.assignment.refresh_from_db()
         self.assertEqual(f.assignment.physician_id, f.owner.pk)
 
@@ -232,12 +239,16 @@ class WorkflowNotificationTests(TestCase):
         response = self.client.post(f'/api/shift-instances/{f.assignment.shift_instance_id}/pickup/', {}, format='json')
         self.assertEqual(response.status_code, 202)
         collect_trades()
-        self.assertEqual(NotificationEvent.objects.get(kind='approval_requested').recipient_ids, [f.scheduler_user.pk])
+        approval_event = NotificationEvent.objects.get(kind='approval_requested')
+        self.assertEqual(approval_event.recipient_ids, [f.scheduler_user.pk])
+        self.assertEqual(approval_event.payload['path'], f'/schedule-blocks/{f.block.pk}/approvals')
         self.client.force_authenticate(f.scheduler_user)
         response = self.client.post(f"/api/shift-trades/{response.json()['id']}/approve/", {}, format='json')
         self.assertEqual(response.status_code, 200)
         collect_trades()
-        self.assertEqual(NotificationEvent.objects.get(kind='trade_approved_assignment_changed').recipient_ids, [f.requester_user.pk])
+        approved_event = NotificationEvent.objects.get(kind='trade_approved_assignment_changed')
+        self.assertEqual(approved_event.recipient_ids, [f.requester_user.pk])
+        self.assertEqual(approved_event.payload['path'], '/?trade_requests=open')
 
     def test_scheduler_choice_required_and_urgent_is_explicit(self):
         f = self.f

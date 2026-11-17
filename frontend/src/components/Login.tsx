@@ -20,7 +20,9 @@ export default function Login() {
 
     try {
       await login(email.trim().toLowerCase(), password)
-      navigate(location.pathname === '/mobile-preview' ? '/mobile-preview' : DEFAULT_AUTHENTICATED_PATH, { replace: true })
+      const requestedPath = `${location.pathname}${location.search}${location.hash}`
+      const destination = requestedPath === '/' ? DEFAULT_AUTHENTICATED_PATH : requestedPath
+      navigate(destination, { replace: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed')
     } finally {

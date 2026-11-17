@@ -2698,6 +2698,27 @@ def _trade_assignment_payload(assignment, snapshot=None):
     }
 
 
+def _trade_schedule_block_id(trade):
+    if trade.open_shift_instance_id:
+        return trade.open_shift_instance.schedule_block_id
+    assignment = trade.offered_assignment or trade.requested_assignment
+    return assignment.shift_instance.schedule_block_id if assignment is not None else None
+
+
+def _trade_open_shift_payload(trade):
+    if not trade.open_shift_instance_id:
+        return None
+    instance = trade.open_shift_instance
+    return {
+        'id': instance.id,
+        'date': instance.date.isoformat(),
+        'facility': instance.facility.short_name,
+        'shift': instance.shift_template.name,
+        'start_time': instance.start_datetime.isoformat(),
+        'end_time': instance.end_datetime.isoformat(),
+    }
+
+
 def _trade_payload(trade, user, viewed_trade_ids=None):
     domain_assignment = trade.offered_assignment or trade.requested_assignment
     trade_domain = trade.domain or (
@@ -2734,7 +2755,14 @@ def _trade_payload(trade, user, viewed_trade_ids=None):
         'note': trade.note,
         'trade_type': trade.trade_type,
         'requester_id': trade.requester_id,
+        'requester_name': trade.requester.display_name or trade.requester.user.get_full_name() or trade.requester.user.username,
         'recipient_id': trade.recipient_id,
+        'recipient_name': (
+            trade.recipient.display_name or trade.recipient.user.get_full_name() or trade.recipient.user.username
+            if trade.recipient is not None else None
+        ),
+        'schedule_block_id': _trade_schedule_block_id(trade),
+        'open_shift': _trade_open_shift_payload(trade),
         'offered_assignment': _trade_assignment_payload(
             trade.offered_assignment,
             trade.offered_assignment_snapshot,
@@ -2765,7 +2793,28 @@ def _trade_queryset():
         'requested_assignment__shift_instance__shift_template',
         'requested_assignment__shift_instance__schedule_block',
         'requested_assignment__shift_instance__schedule_version__domain',
+        'open_shift_instance__facility',
+        'open_shift_instance__shift_template',
+        'open_shift_instance__schedule_block',
     )
+
+
+def _trade_schedule_block_filter(block):
+    return (
+        Q(open_shift_instance__schedule_block=block)
+        | Q(offered_assignment__shift_instance__schedule_block=block)
+        | Q(requested_assignment__shift_instance__schedule_block=block)
+    )
+
+
+def _pending_schedule_block_approvals(user, block):
+    if not has_permission(user, 'approve_pickups_trades', domain=block.domain):
+        return ShiftTrade.objects.none()
+    return _trade_queryset().filter(
+        _trade_schedule_block_filter(block),
+        domain=block.domain,
+        status=ShiftTrade.Status.PENDING_SCHEDULER,
+    ).distinct()
 
 
 @api_view(['GET', 'POST'])
@@ -2775,16 +2824,14 @@ def _trade_queryset():
 def shift_trades(request):
     expire_started_trade_activity()
     physician = getattr(request.user, 'physician', None)
-    managed_domain_ids = (
-        permitted_domain_ids(request.user, 'manage_user_offers_trades')
-        | permitted_domain_ids(request.user, 'approve_pickups_trades')
-    )
     if request.method == 'GET':
-        trades = _trade_queryset()
-        access_filter = Q(domain_id__in=managed_domain_ids)
+        access_filter = (
+            Q(domain_id__in=permitted_domain_ids(request.user, 'manage_user_offers_trades'))
+            & ~Q(status=ShiftTrade.Status.PENDING_SCHEDULER)
+        )
         if physician is not None:
             access_filter |= Q(requester=physician) | Q(recipient=physician)
-        trades = list(trades.filter(access_filter).distinct()[:200])
+        trades = list(_trade_queryset().filter(access_filter).distinct()[:200])
         viewed_trade_ids = set(ShiftTradeView.objects.filter(
             user=request.user,
             trade_id__in=[trade.id for trade in trades],
@@ -2871,15 +2918,6 @@ def shift_trades_mark_seen(request):
         incoming_filter |= Q(
             status=ShiftTrade.Status.PENDING_RECIPIENT,
             recipient=physician,
-        )
-    review_domain_ids = permitted_domain_ids(
-        request.user,
-        'approve_pickups_trades',
-    )
-    if review_domain_ids:
-        incoming_filter |= Q(
-            status=ShiftTrade.Status.PENDING_SCHEDULER,
-            domain_id__in=review_domain_ids,
         )
     if physician is not None:
         incoming_filter |= Q(
@@ -3615,11 +3653,17 @@ def _schedule_block_capabilities(user, block):
     can_administer_requests = _can_manage_requests(user, block.domain)
     can_submit_requests = _can_submit_own_requests(user, block.domain)
     can_view_preview = has_permission(user, 'view_preview', domain=block.domain)
+    can_approve_trades = has_permission(user, 'approve_pickups_trades', domain=block.domain)
     return {
         'can_manage_build_workspace': can_manage_build,
         'can_administer_requests': can_administer_requests,
         'can_submit_own_requests': can_submit_requests,
         'can_view_preview': can_view_preview,
+        'can_approve_trades': can_approve_trades,
+        'pending_approval_count': (
+            _pending_schedule_block_approvals(user, block).count()
+            if can_approve_trades else 0
+        ),
         'can_open_build_workspace': can_manage_build or (
             block.build_status == ScheduleBlock.BuildStatus.PREVIEW and can_view_preview
         ),
@@ -3651,6 +3695,24 @@ def _can_access_schedule_block(user, block):
     ):
         return True
     return _request_blocks_for_regular_user(user).filter(id=block.id).exists()
+
+
+@api_view(['GET'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def schedule_block_approvals(request, block_id):
+    expire_started_trade_activity()
+    block = get_object_or_404(ScheduleBlock.objects.select_related('domain'), id=block_id)
+    if not has_permission(request.user, 'approve_pickups_trades', domain=block.domain):
+        return Response(
+            {'detail': 'You do not have permission to approve requests in this Schedule Block.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    approvals = _pending_schedule_block_approvals(request.user, block)
+    return Response({
+        'schedule_block': _serialize_schedule_block_for_user(request.user, block),
+        'approvals': [_trade_payload(trade, request.user) for trade in approvals],
+    })
 
 
 def _request_window_is_open(block):
@@ -8969,6 +9031,7 @@ def schedule_blocks_list_create(request):
         full_access_domain_ids = (
             permitted_domain_ids(request.user, 'manage_build_workspace')
             | permitted_domain_ids(request.user, 'administer_requests')
+            | permitted_domain_ids(request.user, 'approve_pickups_trades')
         )
         regular_block_ids = _request_blocks_for_regular_user(request.user).values_list('id', flat=True)
         blocks = ScheduleBlock.objects.filter(

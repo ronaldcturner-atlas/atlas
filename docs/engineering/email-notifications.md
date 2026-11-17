@@ -54,6 +54,14 @@ All following required notifications are non-disableable by recipients and remai
 
 Posting an available shift does not send a broadcast. Draft BUILD edits, optimizer assignments, viewing a request, and validation failures do not create assignment-change email.
 
+### Schedule Block approval tab and email destinations
+
+Each Schedule Block includes an **Approvals** tab for requests in that block awaiting the signed-in scheduler's authorized decision. A clinically active scheduler's proposals involving their own clinical shifts remain in personal **Trade requests** without changing their permission-based approval authority. Highlight the Approvals tab and show its pending count, for example **Approvals (3)**, while any requests await that scheduler's decision. Opening the tab does not clear the highlight. Clear it when no approvals remain.
+
+Approval-request emails open the relevant Schedule Block Approvals tab after sign-in, using **Review trade** or **Review pickup**. Personal trade proposals and outcomes open personal Trade requests. Assignment notifications open the recipient's published schedule at the affected date/shift. Schedule-request opening/reminder emails open Requests for that specific block. Every destination enforces current permissions.
+
+These tab, highlight, and destination decisions are implemented. The existing personal Trade requests unseen indicator remains governed by its own rule.
+
 ### Direct scheduler changes
 
 Before changing someone else's published shift, require **Send email notification** or **Do not send email notification**. Cover ownership, date, actual times, facility, removal, and scheduler split/recombine. If Send, notify only affected users: outgoing/incoming for reassignment, both users for a swap. If Do not send, save with no email. Audit the choice; Send overrides user preferences but never safety gates. Trade/pickup approval follows automatic rules instead of this discretionary choice.

@@ -255,7 +255,9 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
   const [loadError, setLoadError] = useState<string | null>(null)
   const [trades, setTrades] = useState<Trade[]>([])
   const [tradePolicy, setTradePolicy] = useState({ require_scheduler_approval: true, can_manage: false })
-  const [showTrades, setShowTrades] = useState(false)
+  const [showTrades, setShowTrades] = useState(() => (
+    new URLSearchParams(window.location.search).get('trade_requests') === 'open'
+  ))
   const [splitTime, setSplitTime] = useState('12:00')
   const [tradeOnlyPosting, setTradeOnlyPosting] = useState(false)
   const [postingComment, setPostingComment] = useState('')

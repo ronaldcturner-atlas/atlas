@@ -1180,6 +1180,67 @@ class ShiftTradeApiTests(TestCase):
         )
         self.assertFalse(viewed_trade['is_unseen'])
 
+    def test_schedule_block_approvals_are_separate_from_personal_trade_requests(self):
+        trade = ShiftTrade.objects.create(
+            domain=self.domain,
+            offered_assignment=self.assignment,
+            offered_assignment_snapshot={},
+            requester=self.requester,
+            recipient=self.owner,
+            trade_type=ShiftTrade.TradeType.PICKUP,
+            status=ShiftTrade.Status.PENDING_SCHEDULER,
+        )
+        self.client.force_authenticate(self.scheduler_user)
+
+        blocks = self.client.get('/api/schedule-blocks/')
+        self.assertEqual(blocks.status_code, 200)
+        block = next(item for item in blocks.json() if item['id'] == self.block.id)
+        self.assertTrue(block['can_approve_trades'])
+        self.assertEqual(block['pending_approval_count'], 1)
+
+        approvals = self.client.get(f'/api/schedule-blocks/{self.block.id}/approvals/')
+        self.assertEqual(approvals.status_code, 200)
+        self.assertEqual([item['id'] for item in approvals.json()['approvals']], [trade.id])
+        self.assertEqual(self.client.get('/api/shift-trades/').json(), [])
+
+        rejected = self.client.post(f'/api/shift-trades/{trade.id}/reject/', {}, format='json')
+        self.assertEqual(rejected.status_code, 200)
+        refreshed = self.client.get('/api/schedule-blocks/')
+        block = next(item for item in refreshed.json() if item['id'] == self.block.id)
+        self.assertEqual(block['pending_approval_count'], 0)
+
+    def test_approval_remains_permission_based_for_clinically_active_scheduler(self):
+        scheduler = Physician.objects.create(
+            user=self.scheduler_user,
+            display_name='Clinical Scheduler',
+        )
+        membership = DomainMembership.objects.get(
+            domain=self.domain,
+            user=self.scheduler_user,
+        )
+        membership.clinically_active = True
+        membership.save(update_fields=['clinically_active'])
+        ContractUserAssignment.objects.create(
+            contract=Contract.objects.get(name='Test'),
+            physician=scheduler,
+        )
+        trade = ShiftTrade.objects.create(
+            domain=self.domain,
+            offered_assignment=self.assignment,
+            requester=scheduler,
+            recipient=self.owner,
+            trade_type=ShiftTrade.TradeType.PICKUP,
+            status=ShiftTrade.Status.PENDING_SCHEDULER,
+        )
+        self.client.force_authenticate(self.scheduler_user)
+
+        personal = self.client.get('/api/shift-trades/')
+        approvals = self.client.get(f'/api/schedule-blocks/{self.block.id}/approvals/')
+
+        self.assertEqual([item['id'] for item in personal.json()], [trade.id])
+        self.assertTrue(personal.json()[0]['can_review'])
+        self.assertEqual([item['id'] for item in approvals.json()['approvals']], [trade.id])
+
     def test_accepting_trade_cancels_competing_offers_for_same_shift(self):
         User = get_user_model()
         second_user = User.objects.create_user('second', password='x')

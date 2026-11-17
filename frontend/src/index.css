@@ -2258,3 +2258,36 @@ select option {
 .calendar-feed-row { display: flex; gap: 8px; margin-bottom: 12px; }
 .calendar-feed-row input { flex: 1; }
 @media (max-width: 640px) { .calendar-feed-row { flex-direction: column; } }
+
+.facility-actions button.schedule-block-approvals-pending,
+.schedule-block-modal-tabs button.has-pending:not(.active) {
+  border-color: #d97706;
+  background: #fff7ed;
+  color: #9a3412;
+  font-weight: 700;
+}
+.schedule-block-approvals { display: grid; gap: 10px; }
+.schedule-block-approval-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border: 1px solid #d8e2ed;
+  border-radius: 8px;
+  background: #fff;
+}
+.schedule-block-approval-summary { display: grid; gap: 4px; min-width: 0; }
+.schedule-block-approval-summary > span { color: #4b6278; font-size: 13px; }
+.schedule-block-approval-summary .trade-request-note {
+  margin-top: 3px;
+  padding: 5px 8px;
+  border-left: 3px solid #d97706;
+  background: #fff7ed;
+  color: #423328;
+}
+.schedule-block-approval-actions { display: flex; flex: 0 0 auto; gap: 7px; }
+.schedule-block-approval-actions button { padding: 6px 10px; }
+@media (max-width: 720px) {
+  .schedule-block-approval-card { align-items: stretch; flex-direction: column; }
+}
