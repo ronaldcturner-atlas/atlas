@@ -4,6 +4,7 @@ import {
   assignablePhysicians,
   calendarYearOptions,
   isVisibleInAvailableShifts,
+  mergeOptimizerPollResults,
   optimizerRecalculateTarget,
   optimizerStartOptions,
   penaltyContributingRows,
@@ -69,6 +70,56 @@ describe('optimizer elapsed-time clock', () => {
 
   it('stops when there are no running runs', () => {
     expect(shouldTickOptimizerClock([])).toBe(false)
+  })
+})
+
+describe('optimizer lane polling', () => {
+  it('keeps polling a pruned internal lane while applying newer active-lane scores', () => {
+    const current = [
+      { id: 1, status: 'RUNNING', is_internal_lane: true, live_best_score: 900 },
+      { id: 2, status: 'RUNNING', is_internal_lane: true, live_best_score: 950 },
+    ]
+    const responses = [
+      {
+        id: 1,
+        status: 'COMPLETED',
+        is_internal_lane: true,
+        live_best_score: null,
+        final_score: 900,
+      },
+      {
+        id: 2,
+        status: 'RUNNING',
+        is_internal_lane: true,
+        live_best_score: 700,
+        final_score: null,
+      },
+    ]
+
+    const merged = mergeOptimizerPollResults(current, responses)
+
+    expect(merged).toEqual([
+      expect.objectContaining({ id: 1, status: 'RUNNING', live_best_score: 900 }),
+      expect.objectContaining({ id: 2, status: 'RUNNING', live_best_score: 700 }),
+    ])
+  })
+
+  it('removes a failed lane score from the displayed group minimum', () => {
+    const merged = mergeOptimizerPollResults(
+      [{ id: 1, status: 'RUNNING', is_internal_lane: true, live_best_score: 600 }],
+      [{
+        id: 1,
+        status: 'FAILED',
+        is_internal_lane: true,
+        live_best_score: null,
+        final_score: null,
+      }],
+    )
+
+    expect(merged[0]).toEqual(expect.objectContaining({
+      status: 'RUNNING',
+      live_best_score: null,
+    }))
   })
 })
 

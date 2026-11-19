@@ -4,6 +4,7 @@ import { API_BASE } from '../api'
 import OptimizerRunStatistics from './OptimizerRunStatistics'
 import {
   assignablePhysicians,
+  mergeOptimizerPollResults,
   optimizerRecalculateTarget,
   optimizerStartOptions,
   shouldTickOptimizerClock,
@@ -1230,8 +1231,14 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
           if (!publicFinishedRuns.length) {
             // A lane can become terminal just before the worker promotes the
             // group winner and deletes its temporary rows. Keep polling the
-            // same lane IDs until cleanup returns 404; replacing workspace
-            // state here can otherwise end polling inside that short window.
+            // same lane IDs until cleanup returns 404, but continue applying
+            // live scores from every lane that is still searching.
+            setContext((current) => current ? {
+              ...current,
+              optimizer_runs: mergeOptimizerPollResults(
+                current.optimizer_runs ?? [], responses,
+              ),
+            } : current)
             return
           }
           const refreshedContext = await fetchContext(versionId, {
@@ -1260,9 +1267,9 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
         }
         setContext((current) => current ? {
           ...current,
-          optimizer_runs: (current.optimizer_runs ?? []).map((run) => (
-            responses.find((updated) => updated?.id === run.id) ?? run
-          )),
+          optimizer_runs: mergeOptimizerPollResults(
+            current.optimizer_runs ?? [], responses,
+          ),
         } : current)
       } catch (pollError) {
         if (!cancelled) {

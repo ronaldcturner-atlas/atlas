@@ -50,6 +50,48 @@ export function shouldTickOptimizerClock(
   return runningRuns.length > 0
 }
 
+type OptimizerPollingRun = {
+  id: number
+  status: string
+  is_internal_lane?: boolean
+  live_best_score?: string | number | null
+  final_score?: string | number | null
+}
+
+export function mergeOptimizerPollResults<T extends OptimizerPollingRun>(
+  currentRuns: T[],
+  responses: Array<T | null>,
+) {
+  const hasPublicTerminalRun = responses.some((run) => (
+    run !== null && run.status !== 'RUNNING' && !run.is_internal_lane
+  ))
+
+  return currentRuns.map((currentRun) => {
+    const updatedRun = responses.find((run) => run?.id === currentRun.id)
+    if (!updatedRun) return currentRun
+
+    if (
+      !hasPublicTerminalRun
+      && updatedRun.is_internal_lane
+      && updatedRun.status !== 'RUNNING'
+    ) {
+      // Temporary lanes are deleted only after the group winner is promoted.
+      // Keep terminal lane ids in the polling set during that handoff while
+      // still accepting fresh scores from every lane that remains active.
+      return {
+        ...currentRun,
+        ...updatedRun,
+        status: currentRun.status,
+        live_best_score: updatedRun.status === 'COMPLETED'
+          ? updatedRun.final_score ?? currentRun.live_best_score ?? null
+          : null,
+      }
+    }
+
+    return { ...currentRun, ...updatedRun }
+  })
+}
+
 export function assignablePhysicians<T extends { can_assign: boolean; already_assigned: boolean }>(
   physicians: T[],
 ) {
