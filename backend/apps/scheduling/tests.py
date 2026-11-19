@@ -64,7 +64,7 @@ from .optimizer import (
     optimize_schedule_version,
 )
 from .run_state import assignments_for_viewed_run
-from .serializers import OptimizerRunSerializer, ScheduleBlockSerializer
+from .serializers import OptimizerRunSerializer, ScheduleBlockSerializer, ShiftTemplateSerializer
 
 
 class SchedulingTests(TestCase):
@@ -470,6 +470,49 @@ class SchedulingTests(TestCase):
 
         self.assertEqual(template.name, 'Berkeley 7a-4p')
 
+    def test_shift_template_occurrence_respects_inclusive_availability_window(self):
+        facility = Facility.objects.create(name='Window Hospital', short_name='Window')
+        template = ShiftTemplate.objects.create(
+            facility=facility,
+            start_time=time(7, 0),
+            end_time=time(16, 0),
+            active_days_of_week=['Monday'],
+            availability_start_date=date(2027, 2, 8),
+            availability_end_date=date(2027, 2, 15),
+        )
+
+        self.assertFalse(template.occurs_on(date(2027, 2, 1)))
+        self.assertTrue(template.occurs_on(date(2027, 2, 8)))
+        self.assertTrue(template.occurs_on(date(2027, 2, 15)))
+        self.assertFalse(template.occurs_on(date(2027, 2, 22)))
+
+    def test_shift_template_rejects_reversed_availability_window(self):
+        domain = Domain.objects.create(name='Availability Window Domain')
+        facility = Facility.objects.create(
+            region=domain.region,
+            name='Availability Window Hospital',
+            short_name='Window',
+        )
+        serializer = ShiftTemplateSerializer(data={
+            'domain': domain.id,
+            'facility': facility.id,
+            'start_time': '07:00',
+            'end_time': '16:00',
+            'availability_type': 'RECURRING',
+            'active_days_of_week': ['Monday'],
+            'specific_dates': [],
+            'availability_start_date': '2027-03-01',
+            'availability_end_date': '2027-02-28',
+            'weekend_days': [],
+            'date_specific_weekend': False,
+            'night_shift': False,
+            'default_staffing_count': 1,
+            'active': True,
+        })
+
+        self.assertFalse(serializer.is_valid())
+        self.assertIn('availability_end_date', serializer.errors)
+
 
 class ScheduleBlockSerializerTests(TestCase):
     def setUp(self):
@@ -726,6 +769,67 @@ class ScheduleBlockApiTests(TestCase):
             weekend_days=[],
             night_shift=True,
         )
+        contract = Contract.objects.create(
+            domain=self.domain,
+            name='Statistics Contract',
+            workload_settings={'period_rules': [
+                {
+                    'period_type': 'MONTH', 'units': 'HOURS',
+                    'min_value': '9', 'max_value': '9',
+                },
+                {
+                    'period_type': 'SCHEDULE_BLOCK', 'units': 'HOURS',
+                    'min_value': '20', 'max_value': '20',
+                },
+                {
+                    'period_type': 'SCHEDULE_BLOCK', 'units': 'SHIFTS',
+                    'min_value': '1', 'max_value': '1',
+                },
+            ]},
+            night_settings={'period_rules': [{
+                'period_type': 'SCHEDULE_BLOCK',
+                'min_shifts': '2', 'max_shifts': '2',
+            }]},
+            weekend_settings={'period_rules': [{
+                'period_type': 'SCHEDULE_BLOCK',
+                'min_volume': '0', 'max_volume': '0',
+            }]},
+            shift_settings={'rules': [
+                {
+                    'shift_template_ids': [day_template.id],
+                    'period_rules': [{
+                        'period_type': 'SCHEDULE_BLOCK', 'units': 'SHIFTS',
+                        'min_value': '0', 'max_value': '0',
+                    }],
+                },
+                {
+                    'shift_template_ids': [night_template.id],
+                    'period_rules': [{
+                        'period_type': 'SCHEDULE_BLOCK', 'units': 'SHIFTS',
+                        'min_value': '2', 'max_value': '2',
+                    }],
+                },
+                {
+                    'shift_template_ids': [day_template.id, night_template.id],
+                    'period_rules': [{
+                        'period_type': 'SCHEDULE_BLOCK', 'units': 'SHIFTS',
+                        'min_value': '99', 'max_value': '99',
+                    }],
+                },
+            ]},
+            facility_settings={'rules': [{
+                'facility_id': facility.id,
+                'period_rules': [{
+                    'period_type': 'SCHEDULE_BLOCK', 'units': 'SHIFTS',
+                    'min_value': '3', 'max_value': '3',
+                }],
+            }]},
+        )
+        contract.facilities.add(facility)
+        ContractUserAssignment.objects.create(
+            contract=contract,
+            physician=physician,
+        )
         day_instance = ScheduleShiftInstance.objects.create(
             schedule_version=version,
             schedule_block=block,
@@ -770,6 +874,26 @@ class ScheduleBlockApiTests(TestCase):
         self.assertEqual(user_stats['weekend_shifts'], 1)
         self.assertEqual(user_stats['night_shifts'], 1)
         self.assertEqual(user_stats['shift_counts'], {str(day_template.id): 1, str(night_template.id): 1})
+        limits = user_stats['limits']
+        self.assertEqual(
+            (limits['total_hours']['minimum'], limits['total_hours']['maximum']),
+            (20.0, 20.0),
+        )
+        self.assertEqual(limits['total_hours']['rules'][0], {
+            'name': 'Workload hours', 'scope': 'Schedule Block',
+            'units': 'Hours', 'minimum': 20.0, 'maximum': 20.0,
+        })
+        self.assertEqual(limits['monthly_hours']['2026-07']['rules'][0]['scope'], 'Jul 2026')
+        self.assertEqual(limits['night_shifts']['rules'][0]['name'], 'Night shifts')
+        self.assertEqual(limits['weekend_shifts']['rules'][0]['name'], 'Weekend shifts')
+        self.assertEqual(
+            limits['facility_shift_counts'][str(facility.id)]['rules'][0]['name'],
+            facility.name,
+        )
+        self.assertEqual(
+            limits['shift_counts'][str(day_template.id)]['rules'][0]['name'],
+            day_template.generated_name(),
+        )
 
     def test_delete_requires_published_block_to_be_unpublished_first(self):
         block = self._create_block(
@@ -3638,6 +3762,36 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(overnight_instance.start_datetime.date(), date(2026, 7, 6))
         self.assertEqual(overnight_instance.end_datetime.date(), date(2026, 7, 7))
         self.assertGreater(overnight_instance.end_datetime, overnight_instance.start_datetime)
+
+    def test_generate_uses_shift_template_only_inside_availability_window(self):
+        self.block.end_date = date(2026, 7, 20)
+        self.block.save(update_fields=['end_date', 'updated_at'])
+        windowed_template = ShiftTemplate.objects.create(
+            domain=self.domain,
+            facility=self.facility,
+            start_time=time(11, 0),
+            end_time=time(20, 0),
+            active_days_of_week=['Monday'],
+            weekend_days=[],
+            availability_start_date=date(2026, 7, 13),
+            availability_end_date=date(2026, 7, 13),
+            default_staffing_count=1,
+            active=True,
+        )
+
+        response = self.client.post(
+            f'/api/schedule-blocks/{self.block.id}/build/generate/',
+            data={'domain_id': self.domain.id},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(
+            list(ScheduleShiftInstance.objects.filter(
+                shift_template=windowed_template,
+            ).values_list('date', flat=True)),
+            [date(2026, 7, 13)],
+        )
 
     def test_publish_preserves_original_assignments_after_live_schedule_changes(self):
         version = self._create_build_version()
@@ -13069,6 +13223,48 @@ class ContractApiTests(TestCase):
         self.assertEqual(rejected.status_code, 400)
         first.refresh_from_db()
         self.assertEqual(first.request_settings['high_request_limit'], '7')
+
+    def test_baseline_shared_rules_update_facility_period_limits(self):
+        contract = Contract.objects.create(
+            domain=self.domain,
+            name='Facility Target Contract',
+            workload_settings={'period_rules': []},
+            facility_settings={'rules': []},
+        )
+        contract.facilities.add(self.facility)
+
+        response = self.client.patch(
+            '/api/contract-baseline-rules/',
+            data={
+                'domain': self.domain.id,
+                'contracts': [{
+                    'id': contract.id,
+                    'facility_ids': [self.facility.id],
+                    'facility_settings': {'rules': [{
+                        'facility_id': self.facility.id,
+                        'period_rules': [{
+                            'period_type': 'SCHEDULE_BLOCK',
+                            'units': 'SHIFTS',
+                            'min_value': '7',
+                            'max_value': '8',
+                            'min_penalty_weight': '10000',
+                            'max_penalty_weight': '12000',
+                            'spread_violations': True,
+                        }],
+                    }]},
+                }],
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        contract.refresh_from_db()
+        rule = contract.facility_settings['rules'][0]['period_rules'][0]
+        self.assertEqual(rule['min_value'], '7')
+        self.assertEqual(rule['max_value'], '8')
+        self.assertEqual(rule['min_penalty_weight'], '10000')
+        self.assertEqual(rule['max_penalty_weight'], '12000')
+        self.assertTrue(rule['spread_violations'])
 
     def test_baseline_requests_can_unlink_and_edit_shared_penalty(self):
         contract = Contract.objects.create(

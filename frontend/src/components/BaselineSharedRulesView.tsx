@@ -5,9 +5,11 @@ import { readSessionString, writeSessionSelection } from '../utils/sessionSelect
 type Domain = { id: number; name: string; region: number; region_name: string }
 type Facility = { id: number; name: string; region: number; color?: string }
 type PeriodRule = Record<string, unknown> & { id?: string; period_type?: string; units?: string }
+type FacilityRule = Record<string, unknown> & { facility_id: number; period_rules?: PeriodRule[] }
 type Contract = {
   id: number; name: string; domain: number; domain_name: string; region: number; region_name: string; active: boolean
   facility_ids: number[]
+  facility_settings: { rules?: FacilityRule[] }
   workload_settings: Record<string, unknown> & { period_rules?: PeriodRule[] }
   shift_settings: { rules?: Array<Record<string, unknown> & { id?: string; label?: string; period_rules?: PeriodRule[] }> }
   night_settings: Record<string, unknown> & { period_rules?: PeriodRule[] }
@@ -25,6 +27,7 @@ type RuleField = {
   width?: 'wide'
 }
 type RuleRow = { contractId: number; contractName: string; path: Array<string | number>; value: Record<string, unknown> }
+type FacilityRuleRow = RuleRow & { facilityId: number; facilityName: string }
 
 const families: Array<{ id: Family; label: string }> = [
   { id: 'workload', label: 'Workload' }, { id: 'facilities', label: 'Facilities' },
@@ -183,8 +186,15 @@ export default function BaselineSharedRulesView({ onShowContracts, onShowCustomS
   }
   const toggleFacility = (contractId: number, facilityId: number) => {
     const current = drafts.find((row) => row.id === contractId); if (!current) return
-    const ids = current.facility_ids.includes(facilityId) ? current.facility_ids.filter((id) => id !== facilityId) : [...current.facility_ids, facilityId]
-    markChanged(contractId, { ...current, facility_ids: ids })
+    const wasSelected = current.facility_ids.includes(facilityId)
+    const ids = wasSelected ? current.facility_ids.filter((id) => id !== facilityId) : [...current.facility_ids, facilityId]
+    const rules = current.facility_settings?.rules || []
+    const nextRules = wasSelected
+      ? rules.filter((rule) => Number(rule.facility_id) !== facilityId)
+      : rules.some((rule) => Number(rule.facility_id) === facilityId)
+        ? rules
+        : [...rules, { facility_id: facilityId, period_rules: [] }]
+    markChanged(contractId, { ...current, facility_ids: ids, facility_settings: { ...current.facility_settings, rules: nextRules } })
   }
   const updateRequestValue = (contractId: number, key: string, value: unknown) => {
     const current = drafts.find((row) => row.id === contractId); if (!current) return
@@ -209,7 +219,7 @@ export default function BaselineSharedRulesView({ onShowContracts, onShowCustomS
     if (!dirtyIds.length) return
     try {
       setSaving(true); setError(null)
-      const changed = drafts.filter((row) => dirtyIds.includes(row.id)).map((row) => ({ id: row.id, facility_ids: row.facility_ids, workload_settings: row.workload_settings, shift_settings: row.shift_settings, night_settings: row.night_settings, weekend_settings: row.weekend_settings, request_settings: row.request_settings, request_penalty_shared_fields: row.request_penalty_shared_fields }))
+      const changed = drafts.filter((row) => dirtyIds.includes(row.id)).map((row) => ({ id: row.id, facility_ids: row.facility_ids, facility_settings: row.facility_settings, workload_settings: row.workload_settings, shift_settings: row.shift_settings, night_settings: row.night_settings, weekend_settings: row.weekend_settings, request_settings: row.request_settings, request_penalty_shared_fields: row.request_penalty_shared_fields }))
       const response = await fetch(`${API_BASE}/contract-baseline-rules/`, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ domain: Number(domain), contracts: changed }) })
       if (!response.ok) throw new Error((await errorMessage(response)) || 'Unable to save Shared Rules.')
       const saved = await response.json() as Contract[]
@@ -222,6 +232,22 @@ export default function BaselineSharedRulesView({ onShowContracts, onShowCustomS
   const periodRows = (settings: 'workload_settings' | 'night_settings' | 'weekend_settings') => drafts.flatMap((contract) => ((contract[settings].period_rules || []) as PeriodRule[]).map((value, index) => ({ contractId: contract.id, contractName: contract.name, path: [settings, 'period_rules', index], value })))
   const groupedPeriods = (settings: 'workload_settings' | 'night_settings' | 'weekend_settings') => Array.from(new Map(periodRows(settings).map((row) => [`${row.value.period_type}-${row.value.units || ''}`, [] as RuleRow[]])).entries()).map(([key]) => ({ key, rows: periodRows(settings).filter((row) => `${row.value.period_type}-${row.value.units || ''}` === key) }))
   const scalarRows = (settings: 'workload_settings' | 'night_settings' | 'weekend_settings' | 'request_settings') => drafts.map((contract) => ({ contractId: contract.id, contractName: contract.name, path: [settings], value: contract[settings] as Record<string, unknown> }))
+  const facilityPeriodRows = drafts.flatMap((contract) => ((contract.facility_settings?.rules || []) as FacilityRule[]).flatMap((facilityRule, facilityRuleIndex) => {
+    const facilityId = Number(facilityRule.facility_id)
+    const facilityName = visibleFacilities.find((facility) => facility.id === facilityId)?.name || `Facility ${facilityId}`
+    return (facilityRule.period_rules || []).map((value, periodRuleIndex): FacilityRuleRow => ({
+      contractId: contract.id,
+      contractName: contract.name,
+      path: ['facility_settings', 'rules', facilityRuleIndex, 'period_rules', periodRuleIndex],
+      value,
+      facilityId,
+      facilityName,
+    }))
+  }))
+  const groupedFacilityPeriods = Array.from(new Map(facilityPeriodRows.map((row) => [`${row.facilityId}-${row.value.period_type}-${row.value.units || ''}`, [] as FacilityRuleRow[]])).entries()).map(([key]) => ({
+    key,
+    rows: facilityPeriodRows.filter((row) => `${row.facilityId}-${row.value.period_type}-${row.value.units || ''}` === key),
+  }))
   const workloadFields: RuleField[] = [{ key: 'min_value', label: 'Min' }, { key: 'min_penalty_weight', label: 'Penalty' }, { key: 'max_value', label: 'Max' }, { key: 'max_penalty_weight', label: 'Penalty' }, { key: 'spread_violations', label: 'Spread', kind: 'checkbox' }]
   const nightFields: RuleField[] = [{ key: 'min_shifts', label: 'Min' }, { key: 'min_penalty_weight', label: 'Penalty' }, { key: 'max_shifts', label: 'Max' }, { key: 'max_penalty_weight', label: 'Penalty' }, { key: 'spread_violations', label: 'Spread', kind: 'checkbox' }]
   const weekendFields: RuleField[] = [{ key: 'min_volume', label: 'Min' }, { key: 'min_penalty_weight', label: 'Penalty' }, { key: 'max_volume', label: 'Max' }, { key: 'max_penalty_weight', label: 'Penalty' }, { key: 'spread_violations', label: 'Spread', kind: 'checkbox' }]
@@ -236,7 +262,11 @@ export default function BaselineSharedRulesView({ onShowContracts, onShowCustomS
     {error && <div className="facilities-error">{String(error)}</div>}{notice && <div className="contract-saved-banner">{notice}</div>}
     <div className="baseline-family-tabs" role="tablist">{families.map((item) => <button type="button" key={item.id} className={family === item.id ? 'active' : ''} onClick={() => setFamily(item.id)}>{item.label}</button>)}</div>
     {loading ? <div className="scheduler-loading">Loading Shared Rules...</div> : <div className="baseline-rule-content">
-      {family === 'facilities' && <section className="baseline-facility-matrix"><div className="baseline-facility-heading"><strong>Contract</strong><span>Eligible facilities</span></div>{drafts.map((contract) => <div className="baseline-facility-row" key={contract.id}><strong>{contract.name}</strong><div className="baseline-facility-bubbles">{visibleFacilities.map((facility) => { const active = contract.facility_ids.includes(facility.id); return <button type="button" key={facility.id} className={active ? 'active' : ''} style={{ '--facility-color': facility.color || '#4f46e5' } as CSSProperties} onClick={() => toggleFacility(contract.id, facility.id)} aria-pressed={active}>{facility.name}</button> })}</div></div>)}</section>}
+      {family === 'facilities' && <>
+        <section className="baseline-facility-matrix"><div className="baseline-facility-heading"><strong>Contract</strong><span>Eligible facilities</span></div>{drafts.map((contract) => <div className="baseline-facility-row" key={contract.id}><strong>{contract.name}</strong><div className="baseline-facility-bubbles">{visibleFacilities.map((facility) => { const active = contract.facility_ids.includes(facility.id); return <button type="button" key={facility.id} className={active ? 'active' : ''} style={{ '--facility-color': facility.color || '#4f46e5' } as CSSProperties} onClick={() => toggleFacility(contract.id, facility.id)} aria-pressed={active}>{facility.name}</button> })}</div></div>)}</section>
+        {groupedFacilityPeriods.map((group) => <RuleGroup key={group.key} title={`${group.rows[0].facilityName} · ${periodLabel(group.rows[0].value.period_type)} · ${unitsLabel(group.rows[0].value.units)}`} rows={group.rows} fields={workloadFields} onChange={updatePath} />)}
+        {!groupedFacilityPeriods.length && <div className="empty-state">There are no Facility minimum or maximum rules configured. Add one inside an individual Contract.</div>}
+      </>}
       {family === 'workload' && <>{groupedPeriods('workload_settings').map((group) => <RuleGroup key={group.key} title={`${periodLabel(group.rows[0].value.period_type)} · ${unitsLabel(group.rows[0].value.units)}`} rows={group.rows} fields={workloadFields} onChange={updatePath} />)}<RuleGroup title="Additional Workload Rules" rows={scalarRows('workload_settings')} fields={[{ key: 'min_time_off_hours', label: 'Min rest hrs', width: 'wide' }, { key: 'min_time_off_penalty_weight', label: 'Penalty', width: 'wide' }, { key: 'max_days_in_row', label: 'Max days in row', startsGroup: true, width: 'wide' }, { key: 'max_days_in_row_penalty_weight', label: 'Penalty', width: 'wide' }, { key: 'max_same_shifts_in_row', label: 'Same shift max', startsGroup: true, width: 'wide' }, { key: 'max_same_shifts_in_row_penalty_weight', label: 'Penalty', width: 'wide' }]} onChange={updatePath} /></>}
       {family === 'nights' && <>{groupedPeriods('night_settings').map((group) => <RuleGroup key={group.key} title={`${periodLabel(group.rows[0].value.period_type)} · Night shifts`} rows={group.rows} fields={nightFields} onChange={updatePath} />)}<RuleGroup title="Night Streak and Recovery" rows={scalarRows('night_settings')} fields={[
         { key: 'min_consecutive_night_shifts', label: 'Min streak' },

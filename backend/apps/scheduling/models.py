@@ -100,6 +100,8 @@ class ShiftTemplate(models.Model):
         db_index=True,
     )
     specific_dates = models.JSONField(default=list, blank=True)
+    availability_start_date = models.DateField(null=True, blank=True)
+    availability_end_date = models.DateField(null=True, blank=True)
     weekend_days = models.JSONField(default=list)
     date_specific_weekend = models.BooleanField(default=False)
     night_shift = models.BooleanField(default=False)
@@ -118,6 +120,10 @@ class ShiftTemplate(models.Model):
         return f"{self.facility.short_name} {_format_template_time(self.start_time)}-{_format_template_time(self.end_time)}"
 
     def occurs_on(self, target_date):
+        if self.availability_start_date and target_date < self.availability_start_date:
+            return False
+        if self.availability_end_date and target_date > self.availability_end_date:
+            return False
         if self.availability_type == self.AvailabilityType.DATE_SPECIFIC:
             return target_date.isoformat() in set(self.specific_dates or [])
         return target_date.strftime('%A') in (self.active_days_of_week or [])

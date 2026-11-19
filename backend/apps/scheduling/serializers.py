@@ -121,6 +121,8 @@ class ShiftTemplateSerializer(serializers.ModelSerializer):
             'availability_type',
             'active_days_of_week',
             'specific_dates',
+            'availability_start_date',
+            'availability_end_date',
             'weekend_days',
             'date_specific_weekend',
             'night_shift',
@@ -244,6 +246,23 @@ class ShiftTemplateSerializer(serializers.ModelSerializer):
             getattr(self.instance, 'availability_type', ShiftTemplate.AvailabilityType.RECURRING),
         )
         specific_dates = attrs.get('specific_dates', getattr(self.instance, 'specific_dates', []))
+        availability_start_date = attrs.get(
+            'availability_start_date',
+            getattr(self.instance, 'availability_start_date', None),
+        )
+        availability_end_date = attrs.get(
+            'availability_end_date',
+            getattr(self.instance, 'availability_end_date', None),
+        )
+
+        if (
+            availability_start_date
+            and availability_end_date
+            and availability_start_date > availability_end_date
+        ):
+            raise serializers.ValidationError({
+                'availability_end_date': 'End date must be on or after the start date.',
+            })
 
         if availability_type == ShiftTemplate.AvailabilityType.RECURRING:
             if not active_days:

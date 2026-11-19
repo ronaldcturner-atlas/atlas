@@ -25,6 +25,14 @@ type FormState = {
 
 const emptyForm = (): FormState => ({ name: '', active: true, contract_settings: [], shift_template_ids: [], period_type: 'SCHEDULE_BLOCK', units: 'SHIFTS', spread_violations: true })
 
+function formSignature(form: FormState) {
+  return JSON.stringify({
+    ...form,
+    shift_template_ids: [...form.shift_template_ids].sort((left, right) => left - right),
+    contract_settings: [...form.contract_settings].sort((left, right) => left.contract_id - right.contract_id),
+  })
+}
+
 async function apiError(response: Response) {
   try {
     const payload = await response.json()
@@ -50,6 +58,8 @@ export default function SharedRulesView({ onShowContracts, onShowSharedRules, on
   const [editingRule, setEditingRule] = useState<SharedRule | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
   const [form, setForm] = useState<FormState>(emptyForm)
+  const [initialFormSignature, setInitialFormSignature] = useState(() => formSignature(emptyForm()))
+  const [closeConfirmationOpen, setCloseConfirmationOpen] = useState(false)
   const [bulkSelectedContractIds, setBulkSelectedContractIds] = useState<number[]>([])
   const [copySource, setCopySource] = useState<SharedRule | null>(null)
   const [copyRegionId, setCopyRegionId] = useState('')
@@ -145,13 +155,32 @@ export default function SharedRulesView({ onShowContracts, onShowSharedRules, on
       return { ...setting, [field]: String(Math.max(0, Number(setting[field]) + delta)) }
     }) })
   }
-  const openCreate = () => { setEditingId(null); setEditingRule(null); setForm(emptyForm()); setBulkSelectedContractIds([]); setError(null); setNotice(null); setModalOpen(true) }
+  const openCreate = () => {
+    const draft = emptyForm()
+    setEditingId(null); setEditingRule(null); setForm(draft); setInitialFormSignature(formSignature(draft)); setCloseConfirmationOpen(false); setBulkSelectedContractIds([]); setError(null); setNotice(null); setModalOpen(true)
+  }
   const openEdit = (rule: SharedRule) => {
+    const draft: FormState = { name: rule.name, active: rule.active, period_type: rule.period_type, units: rule.units, shift_template_ids: rule.shift_templates.map((template) => template.id), spread_violations: rule.contracts.every((contract) => contract.spread_violations), contract_settings: rule.contracts.map((contract) => ({ contract_id: contract.id, enabled: contract.enabled, min_value: contract.min_value, max_value: contract.max_value, min_penalty_weight: contract.min_penalty_weight, max_penalty_weight: contract.max_penalty_weight, max_same_shifts_in_row: contract.max_same_shifts_in_row || '', max_same_shifts_in_row_penalty_weight: contract.max_same_shifts_in_row_penalty_weight || '', spread_violations: contract.spread_violations })) }
     setEditingId(rule.id)
     setEditingRule(rule)
-    setForm({ name: rule.name, active: rule.active, period_type: rule.period_type, units: rule.units, shift_template_ids: rule.shift_templates.map((template) => template.id), spread_violations: rule.contracts.every((contract) => contract.spread_violations), contract_settings: rule.contracts.map((contract) => ({ contract_id: contract.id, enabled: contract.enabled, min_value: contract.min_value, max_value: contract.max_value, min_penalty_weight: contract.min_penalty_weight, max_penalty_weight: contract.max_penalty_weight, max_same_shifts_in_row: contract.max_same_shifts_in_row || '', max_same_shifts_in_row_penalty_weight: contract.max_same_shifts_in_row_penalty_weight || '', spread_violations: contract.spread_violations })) })
+    setForm(draft)
+    setInitialFormSignature(formSignature(draft))
+    setCloseConfirmationOpen(false)
     setBulkSelectedContractIds(rule.contracts.map((contract) => contract.id))
     setError(null); setNotice(null); setModalOpen(true)
+  }
+  const closeEditorWithoutSaving = () => {
+    setCloseConfirmationOpen(false)
+    setModalOpen(false)
+    setError(null)
+  }
+  const requestEditorClose = () => {
+    if (saving || closeConfirmationOpen) return
+    if (formSignature(form) !== initialFormSignature) {
+      setCloseConfirmationOpen(true)
+      return
+    }
+    closeEditorWithoutSaving()
   }
   const copyRule = async () => {
     if (!copySource || !copyDomainId) return
@@ -186,7 +215,7 @@ export default function SharedRulesView({ onShowContracts, onShowSharedRules, on
         body: JSON.stringify({ domain: selectedDomain, name: form.name.trim(), active: form.active, period_type: form.period_type, units: form.units, shift_template_ids: form.shift_template_ids, contract_settings: form.contract_settings }),
       })
       if (!response.ok) throw new Error((await apiError(response)) || 'Unable to save Shared Rule.')
-      setModalOpen(false); setNotice(editingId ? 'Shared Rule updated.' : 'Shared Rule created.'); await loadRules()
+      setCloseConfirmationOpen(false); setModalOpen(false); setNotice(editingId ? 'Shared Rule updated.' : 'Shared Rule created.'); await loadRules()
     } catch (saveError) { setError(saveError instanceof Error ? saveError.message : 'Unable to save Shared Rule.') }
     finally { setSaving(false) }
   }
@@ -231,7 +260,7 @@ export default function SharedRulesView({ onShowContracts, onShowSharedRules, on
       </div><div className="shift-modal-actions"><button type="button" className="secondary" onClick={() => setCopySource(null)}>Cancel</button><button type="button" disabled={!copyDomainId || copying} onClick={copyRule}>{copying ? 'Copying...' : 'Copy Shared Rule'}</button></div>
     </div></div>}
 
-    {modalOpen && <div className="shift-modal-overlay contract-modal-overlay"><div className="shift-modal schedule-block-modal shared-rule-modal" onClick={(event) => event.stopPropagation()}>
+    {modalOpen && <div className="shift-modal-overlay contract-modal-overlay" onClick={requestEditorClose}><div className="shift-modal schedule-block-modal shared-rule-modal" onClick={(event) => event.stopPropagation()}>
       <div className="shift-modal-header"><h2>{editingId ? 'Edit Shared Rule' : 'Add Shared Rule'}</h2></div>{error && <div className="facilities-error">{error}</div>}
       {editingId && (editingRule?.setup_required || form.contract_settings.length < 1) && <div className="contract-setup-banner">Setup required. Select at least one destination Contract and one or more destination shifts before saving this Shared Rule.</div>}
       {editingId && (editingRule?.reference_shift_templates?.length || editingRule?.reference_contract_settings?.length) ? <section className="shared-rule-step"><h3>Source reference</h3><p className="section-help">Source shifts: {editingRule?.reference_shift_templates?.join(', ') || 'None'}</p>{editingRule?.reference_contract_settings?.map((row) => <div key={row.contract_name} className="request-existing-note"><strong>{row.contract_name}</strong>: min {row.min_value ?? 'none'}, max {row.max_value ?? 'none'}, penalties {row.min_penalty_weight ?? 0}/{row.max_penalty_weight ?? 0}{row.max_same_shifts_in_row ? `, same-shift maximum ${row.max_same_shifts_in_row} at penalty ${row.max_same_shifts_in_row_penalty_weight ?? 0}` : ''}</div>)}</section> : null}
@@ -251,7 +280,12 @@ export default function SharedRulesView({ onShowContracts, onShowSharedRules, on
         const bulkSelected = bulkSelectedContractIds.includes(setting.contract_id)
         return <div key={setting.contract_id} className={`shared-rule-limit-card${bulkSelected ? ' bulk-selected' : ''}`}><label className="shared-rule-limit-contract-select"><input type="checkbox" checked={bulkSelected} onChange={(event) => setBulkSelectedContractIds((selected) => event.target.checked ? [...selected, setting.contract_id] : selected.filter((id) => id !== setting.contract_id))} /><strong>{contract?.name}</strong></label><div className="shared-rule-contract-limits"><div className="contract-value-penalty-columns"><div className="contract-minmax-stack"><label className="facility-field"><span>Minimum</span><input type="number" min="0" step="1" value={setting.min_value} onChange={(event) => updateSetting(setting.contract_id, { min_value: event.target.value })} /></label><label className="facility-field"><span>Maximum</span><input type="number" min="0" step="1" value={setting.max_value} onChange={(event) => updateSetting(setting.contract_id, { max_value: event.target.value })} /></label></div><div className="contract-minmax-stack"><label className="facility-field"><span>Minimum penalty</span><input type="number" min="0" step="1" value={setting.min_penalty_weight} onChange={(event) => updateSetting(setting.contract_id, { min_penalty_weight: event.target.value })} /></label><label className="facility-field"><span>Maximum penalty</span><input type="number" min="0" step="1" value={setting.max_penalty_weight} onChange={(event) => updateSetting(setting.contract_id, { max_penalty_weight: event.target.value })} /></label></div></div><div className="shared-rule-optional-streak"><div className="shared-rule-optional-heading"><strong>Same shifts in a row</strong><span>Optional</span></div><div className="contract-value-penalty-row"><label className="facility-field"><span>Maximum</span><input type="number" min="1" step="1" value={setting.max_same_shifts_in_row} onChange={(event) => updateSetting(setting.contract_id, { max_same_shifts_in_row: event.target.value })} /></label><label className="facility-field"><span>Maximum penalty</span><input type="number" min="0" step="1" value={setting.max_same_shifts_in_row_penalty_weight} onChange={(event) => updateSetting(setting.contract_id, { max_same_shifts_in_row_penalty_weight: event.target.value })} /></label></div></div><label className="inline-checkbox-field"><span>Spread violations</span><input type="checkbox" checked={setting.spread_violations} onChange={(event) => updateSetting(setting.contract_id, { spread_violations: event.target.checked })} /></label></div></div>
       })}</div></section>}
-      <div className="shift-modal-actions"><button type="button" onClick={() => setModalOpen(false)}>Cancel</button><button type="button" className="primary-action" disabled={saving} onClick={save}>{saving ? 'Saving...' : 'Save Shared Rule'}</button></div>
+      <div className="shift-modal-actions"><button type="button" onClick={requestEditorClose}>Cancel</button><button type="button" className="primary-action" disabled={saving} onClick={save}>{saving ? 'Saving...' : 'Save Shared Rule'}</button></div>
+    </div></div>}
+    {closeConfirmationOpen && <div className="shift-modal-overlay shared-rule-close-confirmation-overlay"><div className="shift-modal shared-rule-close-confirmation" role="dialog" aria-modal="true" aria-labelledby="shared-rule-unsaved-title" onClick={(event) => event.stopPropagation()}>
+      <div className="shift-modal-header"><h2 id="shared-rule-unsaved-title">Unsaved Shared Rule changes</h2></div>
+      <div className="shift-modal-body"><p>You have unsaved changes. Save them before closing?</p></div>
+      <div className="shift-modal-actions"><button type="button" className="danger" onClick={closeEditorWithoutSaving}>Close without saving</button><button type="button" className="secondary" onClick={() => setCloseConfirmationOpen(false)}>Cancel</button><button type="button" className="primary-action" onClick={() => { setCloseConfirmationOpen(false); void save() }}>Save changes</button></div>
     </div></div>}
   </div>
 }

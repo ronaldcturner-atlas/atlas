@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { API_BASE } from '../api'
 
 type ShiftColumn = {
@@ -18,6 +19,28 @@ type MonthColumn = {
   label: string
 }
 
+export type StatisticLimit = {
+  minimum: number | null
+  maximum: number | null
+  rules?: Array<{
+    name: string
+    scope: string
+    units: string
+    minimum: number | null
+    maximum: number | null
+  }>
+}
+
+type StatisticsLimits = {
+  total_hours?: StatisticLimit
+  monthly_hours: Record<string, StatisticLimit>
+  total_shifts?: StatisticLimit
+  weekend_shifts?: StatisticLimit
+  night_shifts?: StatisticLimit
+  shift_counts: Record<string, StatisticLimit>
+  facility_shift_counts: Record<string, StatisticLimit>
+}
+
 type StatisticsUser = {
   physician_id: number
   display_name: string
@@ -29,6 +52,7 @@ type StatisticsUser = {
   weekend_shifts: number
   night_shifts: number
   shift_counts: Record<string, number>
+  limits: StatisticsLimits
 }
 
 type StatisticsResponse = {
@@ -43,6 +67,17 @@ type Props = {
   activeRunId: number | null
 }
 
+type StatisticLimitHoverCard = {
+  value: number
+  limit: StatisticLimit
+  state: 'over-maximum' | 'under-minimum'
+  left: number
+  top: number
+  above: boolean
+}
+
+export const STATISTIC_LIMIT_HOVER_DELAY_MS = 500
+
 function apiError(data: unknown, fallback: string) {
   if (data && typeof data === 'object' && 'detail' in data && typeof data.detail === 'string') return data.detail
   return fallback
@@ -52,11 +87,91 @@ function displayHours(value: number) {
   return Number.isInteger(value) ? value.toLocaleString() : value.toFixed(1)
 }
 
+export function statisticLimitState(value: number, limit?: StatisticLimit) {
+  if (limit?.maximum !== null && limit?.maximum !== undefined && value > limit.maximum) return 'over-maximum'
+  if (limit?.minimum !== null && limit?.minimum !== undefined && value < limit.minimum) return 'under-minimum'
+  return null
+}
+
+function statisticValueClassName(value: number, limit?: StatisticLimit) {
+  const state = statisticLimitState(value, limit)
+  if (state === 'over-maximum') return 'optimizer-statistics-over-maximum'
+  if (state === 'under-minimum') return 'optimizer-statistics-under-minimum'
+  return undefined
+}
+
+function violatedStatisticRules(value: number, limit: StatisticLimit) {
+  return (limit.rules ?? []).filter((rule) => statisticLimitState(value, rule))
+}
+
 export default function OptimizerRunStatistics({ activeRunId }: Props) {
   const [activeTab, setActiveTab] = useState<'summary' | 'shifts'>('summary')
   const [data, setData] = useState<StatisticsResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [limitHoverCard, setLimitHoverCard] = useState<StatisticLimitHoverCard | null>(null)
+  const limitHoverOpenTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const limitHoverCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  function cancelLimitHoverOpen() {
+    if (limitHoverOpenTimer.current) {
+      clearTimeout(limitHoverOpenTimer.current)
+      limitHoverOpenTimer.current = null
+    }
+  }
+
+  function cancelLimitHoverClose() {
+    if (limitHoverCloseTimer.current) {
+      clearTimeout(limitHoverCloseTimer.current)
+      limitHoverCloseTimer.current = null
+    }
+  }
+
+  function closeLimitHoverSoon() {
+    cancelLimitHoverOpen()
+    cancelLimitHoverClose()
+    limitHoverCloseTimer.current = setTimeout(() => {
+      setLimitHoverCard(null)
+      limitHoverCloseTimer.current = null
+    }, 120)
+  }
+
+  function closeLimitHoverNow() {
+    cancelLimitHoverOpen()
+    cancelLimitHoverClose()
+    setLimitHoverCard(null)
+  }
+
+  function openLimitHover(event: React.MouseEvent<HTMLSpanElement>, value: number, limit?: StatisticLimit) {
+    const state = statisticLimitState(value, limit)
+    if (!state || !limit) return
+    cancelLimitHoverOpen()
+    cancelLimitHoverClose()
+    setLimitHoverCard(null)
+    const anchor = event.currentTarget.getBoundingClientRect()
+    const popupWidth = Math.min(245, window.innerWidth - 24)
+    const left = Math.max(12, Math.min(anchor.left, window.innerWidth - popupWidth - 12))
+    const above = anchor.bottom + 130 > window.innerHeight
+    const top = above ? anchor.top - 7 : anchor.bottom + 7
+    limitHoverOpenTimer.current = setTimeout(() => {
+      setLimitHoverCard({ value, limit, state, left, top, above })
+      limitHoverOpenTimer.current = null
+    }, STATISTIC_LIMIT_HOVER_DELAY_MS)
+  }
+
+  function statisticValue(value: number, limit?: StatisticLimit, label = String(value)) {
+    const className = statisticValueClassName(value, limit)
+    if (!className) return label
+    return (
+      <span
+        className={`optimizer-statistics-limit-value ${className}`}
+        onMouseEnter={(event) => openLimitHover(event, value, limit)}
+        onMouseLeave={closeLimitHoverSoon}
+      >
+        {label}
+      </span>
+    )
+  }
 
   useEffect(() => {
     if (!activeRunId) {
@@ -84,6 +199,11 @@ export default function OptimizerRunStatistics({ activeRunId }: Props) {
     return () => controller.abort()
   }, [activeRunId])
 
+  useEffect(() => () => {
+    cancelLimitHoverOpen()
+    cancelLimitHoverClose()
+  }, [])
+
   const facilityGroups = useMemo(() => {
     const groups: Array<{ id: number; name: string; columns: ShiftColumn[] }> = []
     for (const column of data?.shift_columns ?? []) {
@@ -103,6 +223,10 @@ export default function OptimizerRunStatistics({ activeRunId }: Props) {
   if (loading) return <div className="scheduler-loading">Loading active-run statistics...</div>
   if (error) return <div className="facilities-error">{error}</div>
   if (!data) return null
+
+  const violatedHoverRules = limitHoverCard
+    ? violatedStatisticRules(limitHoverCard.value, limitHoverCard.limit)
+    : []
 
   return (
     <section className="optimizer-statistics">
@@ -124,11 +248,14 @@ export default function OptimizerRunStatistics({ activeRunId }: Props) {
             <tbody>
               {data.users.map((user) => <tr key={user.physician_id}>
                 <th scope="row">{user.display_name}</th>
-                <td>{displayHours(user.total_hours)}</td>
-                {data.month_columns.map((month) => <td key={month.key}>{displayHours(user.monthly_hours[month.key] ?? 0)}</td>)}
-                <td>{user.total_shifts}</td>
-                <td>{user.weekend_shifts}</td>
-                <td>{user.night_shifts}</td>
+                <td>{statisticValue(user.total_hours, user.limits.total_hours, displayHours(user.total_hours))}</td>
+                {data.month_columns.map((month) => {
+                  const value = user.monthly_hours[month.key] ?? 0
+                  return <td key={month.key}>{statisticValue(value, user.limits.monthly_hours[month.key], displayHours(value))}</td>
+                })}
+                <td>{statisticValue(user.total_shifts, user.limits.total_shifts)}</td>
+                <td>{statisticValue(user.weekend_shifts, user.limits.weekend_shifts)}</td>
+                <td>{statisticValue(user.night_shifts, user.limits.night_shifts)}</td>
               </tr>)}
             </tbody>
           </table>
@@ -147,15 +274,46 @@ export default function OptimizerRunStatistics({ activeRunId }: Props) {
               {data.users.map((user) => <tr key={user.physician_id}>
                 <th scope="row" className="optimizer-statistics-sticky-user">{user.display_name}</th>
                 {facilityGroups.flatMap((facility) => [
-                  ...facility.columns.map((shift) => <td key={shift.id}>{user.shift_counts[String(shift.id)] ?? 0}</td>),
-                  <td key={`facility-${facility.id}-total`} className="optimizer-statistics-total-cell">
-                    {facility.columns.reduce((total, shift) => total + (user.shift_counts[String(shift.id)] ?? 0), 0)}
-                  </td>,
+                  ...facility.columns.map((shift) => {
+                    const value = user.shift_counts[String(shift.id)] ?? 0
+                    return <td key={shift.id}>{statisticValue(value, user.limits.shift_counts[String(shift.id)])}</td>
+                  }),
+                  (() => {
+                    const value = facility.columns.reduce((total, shift) => total + (user.shift_counts[String(shift.id)] ?? 0), 0)
+                    return <td key={`facility-${facility.id}-total`} className="optimizer-statistics-total-cell">
+                      {statisticValue(value, user.limits.facility_shift_counts[String(facility.id)])}
+                    </td>
+                  })(),
                 ])}
               </tr>)}
             </tbody>
           </table>
         </div>
+      )}
+      {limitHoverCard && createPortal(
+        <div
+          className="optimizer-statistics-limit-popover"
+          role="tooltip"
+          style={{
+            left: limitHoverCard.left,
+            top: limitHoverCard.top,
+            transform: limitHoverCard.above ? 'translateY(-100%)' : undefined,
+          }}
+          onMouseEnter={cancelLimitHoverClose}
+          onMouseLeave={closeLimitHoverNow}
+        >
+          <strong>{limitHoverCard.state === 'over-maximum' ? 'Violated maximum rule' : 'Violated minimum rule'}</strong>
+          <div className="optimizer-statistics-limit-current"><span>Current value</span><b>{displayHours(limitHoverCard.value)}</b></div>
+          {(violatedHoverRules.length ? violatedHoverRules : [limitHoverCard.limit]).map((rule, index) => (
+            <section key={`${'name' in rule ? rule.name : 'Rule'}-${index}`}>
+              <strong>{'name' in rule ? rule.name : 'Applicable rule'}</strong>
+              {'scope' in rule && <small>{rule.scope} · {rule.units}</small>}
+              <div><span>Minimum</span><b>{rule.minimum === null ? '—' : displayHours(rule.minimum)}</b></div>
+              <div><span>Maximum</span><b>{rule.maximum === null ? '—' : displayHours(rule.maximum)}</b></div>
+            </section>
+          ))}
+        </div>,
+        document.body,
       )}
     </section>
   )

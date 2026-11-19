@@ -13,6 +13,10 @@ const sharedRulesSource = readFileSync(
   new URL('../src/components/SharedRulesView.tsx', import.meta.url),
   'utf8',
 )
+const baselineSharedRulesSource = readFileSync(
+  new URL('../src/components/BaselineSharedRulesView.tsx', import.meta.url),
+  'utf8',
+)
 const stylesSource = readFileSync(
   new URL('../src/index.css', import.meta.url),
   'utf8',
@@ -62,6 +66,10 @@ describe('Contract user overrides', () => {
     expect(contractsSource).toContain('<option value="HOURS">Hours</option>')
     expect(overridesSource).toContain("{ id: 'facility_settings', label: 'Facilities' }")
     expect(overridesSource).toContain("facility_settings: 'Facility Rules'")
+    expect(baselineSharedRulesSource).toContain('groupedFacilityPeriods')
+    expect(baselineSharedRulesSource).toContain("path: ['facility_settings', 'rules', facilityRuleIndex, 'period_rules', periodRuleIndex]")
+    expect(baselineSharedRulesSource).toContain('facility_settings: row.facility_settings')
+    expect(baselineSharedRulesSource).toContain('fields={workloadFields}')
   })
 
   it('keeps numeric Contract and User Override inputs compact', () => {
@@ -90,6 +98,14 @@ describe('Contract user overrides', () => {
     expect(contractsSource).toContain('Unable to load the latest Contract settings.')
     expect(sharedRulesSource).toContain('Affected Contracts:')
     expect(sharedRulesSource).toContain('acknowledge_affected_contracts=true')
+  })
+
+  it('protects unsaved Custom Shared Rule edits when the backdrop is selected', () => {
+    expect(sharedRulesSource).toContain('onClick={requestEditorClose}')
+    expect(sharedRulesSource).toContain('Unsaved Shared Rule changes')
+    expect(sharedRulesSource).toContain('Save changes')
+    expect(sharedRulesSource).toContain('Close without saving')
+    expect(sharedRulesSource).toContain('setCloseConfirmationOpen(false)')
   })
 
   it('explains minimum work streaks and exposes Spread on every rule family', () => {

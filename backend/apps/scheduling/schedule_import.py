@@ -338,6 +338,14 @@ def mapping_options(batch):
             'availability_type': template.availability_type,
             'active_days': template.active_days_of_week or [],
             'specific_dates': template.specific_dates or [],
+            'availability_start_date': (
+                template.availability_start_date.isoformat()
+                if template.availability_start_date else None
+            ),
+            'availability_end_date': (
+                template.availability_end_date.isoformat()
+                if template.availability_end_date else None
+            ),
         }
         for template in ShiftTemplate.objects.filter(
             domain=batch.domain, active=True, facility__active=True,

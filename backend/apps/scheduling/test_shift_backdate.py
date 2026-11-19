@@ -314,6 +314,8 @@ class ShiftBackdateWorkflowTests(TestCase):
             start_time=time(18),
             end_time=time(23),
             active_days_of_week=[self.future_date.strftime('%A')],
+            availability_start_date=self.future_date,
+            availability_end_date=self.future_date,
             weekend_days=[],
             default_staffing_count=1,
         )

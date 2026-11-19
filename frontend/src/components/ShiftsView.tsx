@@ -17,6 +17,8 @@ type ShiftTemplate = {
   availability_type: ShiftAvailabilityType
   active_days_of_week: DayOfWeek[]
   specific_dates: string[]
+  availability_start_date: string | null
+  availability_end_date: string | null
   weekend_days: WeekendDay[]
   date_specific_weekend: boolean
   night_shift: boolean
@@ -55,6 +57,8 @@ type ShiftTemplateFormState = {
   active_days_of_week: DayOfWeek[]
   specific_dates: string[]
   pending_specific_date: string
+  availability_start_date: string
+  availability_end_date: string
   weekend_days: WeekendDay[]
   date_specific_weekend: boolean
   night_shift: boolean
@@ -84,6 +88,8 @@ const defaultFormState: ShiftTemplateFormState = {
   active_days_of_week: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'],
   specific_dates: [],
   pending_specific_date: '',
+  availability_start_date: '',
+  availability_end_date: '',
   weekend_days: ['Friday'],
   date_specific_weekend: false,
   night_shift: false,
@@ -290,6 +296,8 @@ export default function ShiftsView() {
       active_days_of_week: template.active_days_of_week,
       specific_dates: template.specific_dates,
       pending_specific_date: '',
+      availability_start_date: template.availability_start_date ?? '',
+      availability_end_date: template.availability_end_date ?? '',
       weekend_days: template.weekend_days,
       date_specific_weekend: template.date_specific_weekend,
       night_shift: template.night_shift,
@@ -309,6 +317,8 @@ export default function ShiftsView() {
       active_days_of_week: template.active_days_of_week,
       specific_dates: template.specific_dates,
       pending_specific_date: '',
+      availability_start_date: template.availability_start_date ?? '',
+      availability_end_date: template.availability_end_date ?? '',
       weekend_days: template.weekend_days,
       date_specific_weekend: template.date_specific_weekend,
       night_shift: template.night_shift, default_staffing_count: String(template.default_staffing_count), active: true,
@@ -406,6 +416,15 @@ export default function ShiftsView() {
       return
     }
 
+    if (
+      formState.availability_start_date
+      && formState.availability_end_date
+      && formState.availability_start_date > formState.availability_end_date
+    ) {
+      setError('Availability end date must be on or after the start date.')
+      return
+    }
+
     const invalidWeekendDays = formState.availability_type === 'RECURRING'
       ? formState.weekend_days.filter((day) => !formState.active_days_of_week.includes(day))
       : []
@@ -438,6 +457,8 @@ export default function ShiftsView() {
           availability_type: formState.availability_type,
           active_days_of_week: formState.availability_type === 'RECURRING' ? formState.active_days_of_week : [],
           specific_dates: formState.availability_type === 'DATE_SPECIFIC' ? formState.specific_dates : [],
+          availability_start_date: formState.availability_start_date || null,
+          availability_end_date: formState.availability_end_date || null,
           weekend_days: formState.availability_type === 'RECURRING' ? formState.weekend_days : [],
           date_specific_weekend: formState.availability_type === 'DATE_SPECIFIC' && formState.date_specific_weekend,
           night_shift: formState.night_shift,
@@ -763,6 +784,31 @@ export default function ShiftsView() {
                   />
                 </label>
               </div>
+
+              <fieldset className="days-fieldset shift-template-date-window">
+                <legend>Availability Window (Optional)</legend>
+                <p className="request-existing-note">Leave both dates blank for immediate, ongoing availability. Dates are inclusive.</p>
+                <div className="shift-template-form-row shift-template-date-window-row">
+                  <label className="facility-field">
+                    <span>Start Date</span>
+                    <input
+                      type="date"
+                      value={formState.availability_start_date}
+                      max={formState.availability_end_date || undefined}
+                      onChange={(event) => setFormState((current) => ({ ...current, availability_start_date: event.target.value }))}
+                    />
+                  </label>
+                  <label className="facility-field">
+                    <span>End Date</span>
+                    <input
+                      type="date"
+                      value={formState.availability_end_date}
+                      min={formState.availability_start_date || undefined}
+                      onChange={(event) => setFormState((current) => ({ ...current, availability_end_date: event.target.value }))}
+                    />
+                  </label>
+                </div>
+              </fieldset>
             </div>
 
             <div className="shift-modal-actions">

@@ -81,12 +81,16 @@ from .contract_overrides import (
 )
 from .block_user_planning import (
     BLOCK_VALUE_FIELDS,
+    apply_block_user_plans,
     apply_manual_temporary_overrides,
     block_month_count,
     generated_partial_settings,
     prorated_block_values,
 )
 from .optimizer import (
+    _effective_workload_rule,
+    _period_windows,
+    _version_contract_target,
     build_violation_report,
     canonical_assignment_snapshot,
     optimize_schedule_version,
@@ -490,6 +494,14 @@ def _shift_template_fingerprint(block, templates):
                 'availability_type': template.availability_type,
                 'active_days_of_week': sorted(template.active_days_of_week or []),
                 'specific_dates': sorted(template.specific_dates or []),
+                'availability_start_date': (
+                    template.availability_start_date.isoformat()
+                    if template.availability_start_date else None
+                ),
+                'availability_end_date': (
+                    template.availability_end_date.isoformat()
+                    if template.availability_end_date else None
+                ),
                 'default_staffing_count': template.default_staffing_count,
             }
             for template in templates
@@ -510,6 +522,14 @@ def _shift_template_snapshot(template):
         'availability_type': template.availability_type,
         'active_days_of_week': list(template.active_days_of_week or []),
         'specific_dates': list(template.specific_dates or []),
+        'availability_start_date': (
+            template.availability_start_date.isoformat()
+            if template.availability_start_date else None
+        ),
+        'availability_end_date': (
+            template.availability_end_date.isoformat()
+            if template.availability_end_date else None
+        ),
         'weekend_days': list(template.weekend_days or []),
         'date_specific_weekend': template.date_specific_weekend,
         'night_shift': template.night_shift,
@@ -4052,7 +4072,8 @@ def _build_schedule_block_request_totals(block, requests):
     domain_templates = list(
         ShiftTemplate.objects.filter(active=True, domain=block.domain).only(
             'id', 'facility_id', 'availability_type', 'active_days_of_week',
-            'specific_dates', 'weekend_days', 'date_specific_weekend',
+            'specific_dates', 'availability_start_date',
+            'availability_end_date', 'weekend_days', 'date_specific_weekend',
         )
     )
 
@@ -7389,6 +7410,250 @@ def optimizer_run_statistics(request, run_id):
         physician.id: physician
         for physician in Physician.objects.filter(id__in=physician_ids).select_related('user')
     }
+    contract_assignments = apply_block_user_plans(
+        ContractUserAssignment.objects.filter(
+            domain=version.domain,
+            physician_id__in=physician_ids,
+            contract__active=True,
+        )
+        .select_related('contract')
+        .prefetch_related('contract__facilities'),
+        version.schedule_block,
+    )
+    contracts_by_physician = {
+        assignment.physician_id: assignment.contract
+        for assignment in contract_assignments
+    }
+    template_names_by_id = {
+        str(instance.shift_template_id): instance.shift_template.generated_name()
+        for instance in instances
+    }
+
+    def decimal_or_none(value):
+        if value in (None, ''):
+            return None
+        try:
+            return Decimal(str(value))
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+
+    def merge_limit(
+        limits,
+        key,
+        minimum=None,
+        maximum=None,
+        *,
+        rule_name,
+        scope,
+        units,
+    ):
+        minimum = decimal_or_none(minimum)
+        maximum = decimal_or_none(maximum)
+        if minimum is None and maximum is None:
+            return
+        current = limits.get(key, {
+            'minimum': None,
+            'maximum': None,
+            'rules': [],
+        })
+        current_minimum = decimal_or_none(current.get('minimum'))
+        current_maximum = decimal_or_none(current.get('maximum'))
+        if minimum is not None:
+            current_minimum = (
+                minimum
+                if current_minimum is None
+                else max(current_minimum, minimum)
+            )
+        if maximum is not None:
+            current_maximum = (
+                maximum
+                if current_maximum is None
+                else min(current_maximum, maximum)
+            )
+        limits[key] = {
+            'minimum': (
+                float(current_minimum) if current_minimum is not None else None
+            ),
+            'maximum': (
+                float(current_maximum) if current_maximum is not None else None
+            ),
+            'rules': [
+                *(current.get('rules') or []),
+                {
+                    'name': rule_name,
+                    'scope': scope,
+                    'units': units,
+                    'minimum': float(minimum) if minimum is not None else None,
+                    'maximum': float(maximum) if maximum is not None else None,
+                },
+            ],
+        }
+
+    month_windows = {
+        start.strftime('%Y-%m'): (start, end)
+        for start, end in _period_windows(instances, 'MONTH')
+    }
+
+    def statistics_limits(physician_id):
+        contract = contracts_by_physician.get(physician_id)
+        limits = {
+            'monthly_hours': {},
+            'shift_counts': {},
+            'facility_shift_counts': {},
+        }
+        if contract is None or contract.manual_assignment_only:
+            return limits
+
+        target = _version_contract_target(
+            version,
+            physician_id,
+            contract,
+            Decimal('0'),
+            Decimal('0'),
+        )
+        for rule in target.get('rules') or []:
+            period_type = rule.get('period_type') or 'SCHEDULE_BLOCK'
+            units = rule.get('units') or 'HOURS'
+            if period_type == 'SCHEDULE_BLOCK':
+                key = 'total_shifts' if units == 'SHIFTS' else 'total_hours'
+                merge_limit(
+                    limits,
+                    key,
+                    rule.get('min_value'),
+                    rule.get('max_value'),
+                    rule_name=(
+                        'Workload shifts' if units == 'SHIFTS'
+                        else 'Workload hours'
+                    ),
+                    scope='Schedule Block',
+                    units=units.title(),
+                )
+            elif period_type == 'MONTH' and units == 'HOURS':
+                for month_key, (window_start, window_end) in month_windows.items():
+                    effective = _effective_workload_rule(
+                        rule, window_start, window_end,
+                    )
+                    merge_limit(
+                        limits['monthly_hours'],
+                        month_key,
+                        effective.get('min_value'),
+                        effective.get('max_value'),
+                        rule_name='Workload hours',
+                        scope=window_start.strftime('%b %Y'),
+                        units='Hours',
+                    )
+
+        night_settings = (
+            contract.night_settings
+            if isinstance(contract.night_settings, dict) else {}
+        )
+        for rule in night_settings.get('period_rules') or []:
+            if (
+                isinstance(rule, dict)
+                and (rule.get('period_type') or 'SCHEDULE_BLOCK') == 'SCHEDULE_BLOCK'
+            ):
+                merge_limit(
+                    limits,
+                    'night_shifts',
+                    rule.get('min_shifts'),
+                    rule.get('max_shifts'),
+                    rule_name='Night shifts',
+                    scope='Schedule Block',
+                    units='Shifts',
+                )
+
+        weekend_settings = (
+            contract.weekend_settings
+            if isinstance(contract.weekend_settings, dict) else {}
+        )
+        for rule in weekend_settings.get('period_rules') or []:
+            if (
+                isinstance(rule, dict)
+                and (rule.get('period_type') or 'SCHEDULE_BLOCK') == 'SCHEDULE_BLOCK'
+            ):
+                merge_limit(
+                    limits,
+                    'weekend_shifts',
+                    rule.get('min_volume'),
+                    rule.get('max_volume'),
+                    rule_name='Weekend shifts',
+                    scope='Schedule Block',
+                    units='Shifts',
+                )
+
+        shift_settings = (
+            contract.shift_settings
+            if isinstance(contract.shift_settings, dict) else {}
+        )
+        for group in shift_settings.get('rules') or []:
+            if not isinstance(group, dict):
+                continue
+            template_ids = {
+                int(template_id)
+                for template_id in group.get('shift_template_ids') or []
+                if str(template_id).isdigit()
+            }
+            if len(template_ids) != 1:
+                continue
+            template_id = str(next(iter(template_ids)))
+            for rule in group.get('period_rules') or []:
+                if not isinstance(rule, dict):
+                    continue
+                if (rule.get('period_type') or 'SCHEDULE_BLOCK') != 'SCHEDULE_BLOCK':
+                    continue
+                if (rule.get('units') or 'HOURS') != 'SHIFTS':
+                    continue
+                merge_limit(
+                    limits['shift_counts'],
+                    template_id,
+                    rule.get('min_value'),
+                    rule.get('max_value'),
+                    rule_name=(
+                        group.get('label')
+                        or template_names_by_id.get(template_id)
+                        or f'Shift Template {template_id}'
+                    ),
+                    scope='Schedule Block',
+                    units='Shifts',
+                )
+
+        facility_settings = (
+            contract.facility_settings
+            if isinstance(contract.facility_settings, dict) else {}
+        )
+        for group in facility_settings.get('rules') or []:
+            if not isinstance(group, dict):
+                continue
+            try:
+                facility_id = str(int(group.get('facility_id')))
+            except (TypeError, ValueError):
+                continue
+            facility_name = next(
+                (
+                    facility.name
+                    for facility in contract.facilities.all()
+                    if str(facility.id) == facility_id
+                ),
+                group.get('label') or f'Facility {facility_id}',
+            )
+            for rule in group.get('period_rules') or []:
+                if not isinstance(rule, dict):
+                    continue
+                if (rule.get('period_type') or 'SCHEDULE_BLOCK') != 'SCHEDULE_BLOCK':
+                    continue
+                if (rule.get('units') or 'HOURS') != 'SHIFTS':
+                    continue
+                merge_limit(
+                    limits['facility_shift_counts'],
+                    facility_id,
+                    rule.get('min_value'),
+                    rule.get('max_value'),
+                    rule_name=facility_name,
+                    scope='Schedule Block',
+                    units='Shifts',
+                )
+        return limits
+
     totals = {
         physician_id: {
             'physician_id': physician_id,
@@ -7472,6 +7737,7 @@ def optimizer_run_statistics(request, run_id):
                 str(template_id): count
                 for template_id, count in row['shift_counts'].items()
             },
+            'limits': statistics_limits(row['physician_id']),
         })
 
     return Response({
@@ -10799,7 +11065,7 @@ def contract_baseline_rules(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
     allowed_fields = {
-        'facility_ids', 'workload_settings', 'shift_settings',
+        'facility_ids', 'facility_settings', 'workload_settings', 'shift_settings',
         'night_settings', 'weekend_settings', 'request_settings',
         'request_penalty_shared_fields',
     }
