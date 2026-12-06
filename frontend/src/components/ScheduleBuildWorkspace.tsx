@@ -670,6 +670,14 @@ function formatRuntimeMinutes(runtimeSeconds: number) {
   return `${displayed} ${minutes === 1 ? 'minute' : 'minutes'}`
 }
 
+export function optimizerRunIdsForDeleteVersion(
+  runIds: number[],
+  selectionVersionId: number | null,
+  currentVersionId: number | null,
+) {
+  return selectionVersionId === currentVersionId ? runIds : []
+}
+
 function hourRangeLabel(minimum: number | null, maximum: number | null) {
   const value = (hours: number | null) => hours === null ? 'No limit' : `${hours.toFixed(1)}h`
   return `${value(minimum)}–${value(maximum)}`
@@ -909,6 +917,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
   const [deletingRunId, setDeletingRunId] = useState<number | null>(null)
   const [isBulkDeletingRuns, setIsBulkDeletingRuns] = useState(false)
   const [selectedRunIdsForDelete, setSelectedRunIdsForDelete] = useState<number[]>([])
+  const [selectedRunDeleteVersionId, setSelectedRunDeleteVersionId] = useState<number | null>(null)
   const lastRunDeleteSelectionRef = useRef<number | null>(null)
   const [optimizerSummary, setOptimizerSummary] = useState<OptimizerSummary | null>(null)
   const [selectedOptimizerRunId, setSelectedOptimizerRunIdState] = useState<number | null>(null)
@@ -1508,7 +1517,13 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
     }
     return null
   }
-  const eligibleSelectedRunIds = selectedRunIdsForDelete.filter((runId) => {
+  const selectedVersionId = context?.selected_version?.id ?? null
+  const selectedRunIdsForCurrentVersion = optimizerRunIdsForDeleteVersion(
+    selectedRunIdsForDelete,
+    selectedRunDeleteVersionId,
+    selectedVersionId,
+  )
+  const eligibleSelectedRunIds = selectedRunIdsForCurrentVersion.filter((runId) => {
     const run = optimizerRuns.find((item) => item.id === runId)
     return Boolean(run && !runDeleteProtectionReason(run))
   })
@@ -1530,6 +1545,8 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
   }
 
   const updateRunDeleteSelection = (runId: number, checked: boolean, shiftKey: boolean) => {
+    const versionId = context?.selected_version?.id ?? null
+    if (versionId === null) return
     const anchorRunId = lastRunDeleteSelectionRef.current
     const currentIndex = optimizerRuns.findIndex((run) => run.id === runId)
     const anchorIndex = anchorRunId == null
@@ -1543,10 +1560,13 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
       : [runId]
 
     setSelectedRunIdsForDelete((current) => {
-      const next = new Set(current)
+      const next = new Set(
+        selectedRunDeleteVersionId === versionId ? current : [],
+      )
       rangeIds.forEach((id) => checked ? next.add(id) : next.delete(id))
       return [...next]
     })
+    setSelectedRunDeleteVersionId(versionId)
     lastRunDeleteSelectionRef.current = runId
   }
 
@@ -1752,9 +1772,13 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
       removeOptimizerRunsFromLocalHistory(deletedRunIds)
       const deletedCount = deletedRunIds.length
       const skippedRows = Array.isArray(data?.skipped_run_ids) ? data.skipped_run_ids : []
-      const skippedDetails = skippedRows.map((row: { id: number, reason: string }) => (
-        `Run ${row.id}: ${row.reason.replaceAll('_', ' ')}`
-      )).join('; ')
+      const skippedDetails = skippedRows.map((row: { id: number, reason: string }) => {
+        const matchingRun = optimizerRuns.find((run) => run.id === row.id)
+        const runLabel = matchingRun
+          ? `Run ${matchingRun.run_number}`
+          : `Run record ${row.id}`
+        return `${runLabel}: ${row.reason.replaceAll('_', ' ')}`
+      }).join('; ')
       setNotice(
         skippedRows.length
           ? `Deleted ${deletedCount} optimizer run${deletedCount === 1 ? '' : 's'}. Skipped: ${skippedDetails}.`
@@ -1766,6 +1790,12 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
       setIsBulkDeletingRuns(false)
     }
   }
+
+  useEffect(() => {
+    setSelectedRunIdsForDelete([])
+    setSelectedRunDeleteVersionId(context?.selected_version?.id ?? null)
+    lastRunDeleteSelectionRef.current = null
+  }, [context?.selected_version?.id])
 
   useEffect(() => {
     setSelectedRunIdsForDelete((current) => {
@@ -3445,7 +3475,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
           </button>
           {showRunHistory && (
             <>
-              {selectedRunIdsForDelete.length > 0 && (
+              {selectedRunIdsForCurrentVersion.length > 0 && (
               <div className="optimizer-run-bulk-actions">
                 <span role="status">
                   {eligibleSelectedRunIds.length} eligible run{eligibleSelectedRunIds.length === 1 ? '' : 's'} selected
@@ -3473,7 +3503,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
                     <input
                       type="checkbox"
                       aria-label={`Select optimizer run ${run.run_number} for deletion`}
-                      checked={selectedRunIdsForDelete.includes(run.id)}
+                      checked={selectedRunIdsForCurrentVersion.includes(run.id)}
                       disabled={!canManageRunDeletion || isRunDeletionBusy || Boolean(runDeleteProtectionReason(run))}
                       onChange={(event) => {
                         updateRunDeleteSelection(

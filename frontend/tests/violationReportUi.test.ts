@@ -54,4 +54,10 @@ describe('Grouped optimizer Stop', () => {
     expect(buildWorkspaceSource).toContain("'This search has already finished or is completing its final check.'")
     expect(buildWorkspaceSource).not.toContain('await Promise.all(runs.map((run) => stopOptimizer(run.id)))')
   })
+
+  it('allows completed Runs to be viewed without activating them during a search', () => {
+    expect(buildWorkspaceSource).toContain("{isOptimizing ? 'Select run to view' : 'Select to activate'}")
+    expect(buildWorkspaceSource).toContain('&& !isOptimizing')
+    expect(buildWorkspaceSource).toContain('disabled={isBuildMutationBusy}')
+  })
 })

@@ -6085,49 +6085,6 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         )
 
     @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6)
-    def test_lane_race_queues_six_independent_runs_from_one_source(self):
-        version = self._create_build_version()
-        source = OptimizerRun.objects.create(
-            schedule_version=version,
-            run_number=1,
-            created_by=self.scheduler_user,
-            status=OptimizerRun.Status.COMPLETED,
-            final_score=Decimal('1000'),
-            is_active=True,
-        )
-
-        response = self.client.post(
-            f'/api/schedule-versions/{version.id}/run-optimizer/',
-            data={
-                'background': True,
-                'lane_race': True,
-                'seed': 2200,
-                'start_mode': OptimizerRun.StartMode.CURRENT_SCHEDULE,
-                'source_run_id': source.id,
-            },
-            format='json',
-        )
-
-        self.assertEqual(response.status_code, 202)
-        payload = response.json()
-        self.assertEqual(len(payload['optimizer_runs']), 6)
-        lanes = list(
-            OptimizerRun.objects.filter(
-                schedule_version=version,
-                telemetry_group_id=payload['telemetry_group_id'],
-            ).order_by('run_number')
-        )
-        self.assertEqual([lane.run_number for lane in lanes], [2, 3, 4, 5, 6, 7])
-        self.assertEqual([lane.seed for lane in lanes], [2200, 2201, 2202, 2203, 2204, 2205])
-        self.assertTrue(all(lane.is_internal_lane for lane in lanes))
-        self.assertEqual([lane.lane_index for lane in lanes], [1, 2, 3, 4, 5, 6])
-        self.assertTrue(all(lane.started_from_run_id == source.id for lane in lanes))
-        self.assertEqual(
-            OptimizerControl.objects.filter(optimizer_run__in=lanes).count(),
-            6,
-        )
-
-    @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6)
     def test_v3_fresh_fill_restarts_from_first_legal_schedule_with_unavoidable_fixed_request(self):
         from .optimizer_v3.runner import load_context, run_v3
 
@@ -6434,6 +6391,49 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
                 lanes = OptimizerRun.objects.filter(telemetry_group_id=response.data['telemetry_group_id'])
                 self.assertEqual(list(lanes.values_list('run_kind', flat=True)), [expected_kind] * 6)
                 transaction.set_rollback(True)
+
+    @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6)
+    def test_lane_race_queues_six_independent_runs_from_one_source(self):
+        version = self._create_build_version()
+        source = OptimizerRun.objects.create(
+            schedule_version=version,
+            run_number=1,
+            created_by=self.scheduler_user,
+            status=OptimizerRun.Status.COMPLETED,
+            final_score=Decimal('1000'),
+            is_active=True,
+        )
+
+        response = self.client.post(
+            f'/api/schedule-versions/{version.id}/run-optimizer/',
+            data={
+                'background': True,
+                'lane_race': True,
+                'seed': 2200,
+                'start_mode': OptimizerRun.StartMode.CURRENT_SCHEDULE,
+                'source_run_id': source.id,
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 202)
+        payload = response.json()
+        self.assertEqual(len(payload['optimizer_runs']), 6)
+        lanes = list(
+            OptimizerRun.objects.filter(
+                schedule_version=version,
+                telemetry_group_id=payload['telemetry_group_id'],
+            ).order_by('run_number')
+        )
+        self.assertEqual([lane.run_number for lane in lanes], [2, 3, 4, 5, 6, 7])
+        self.assertEqual([lane.seed for lane in lanes], [2200, 2201, 2202, 2203, 2204, 2205])
+        self.assertTrue(all(lane.is_internal_lane for lane in lanes))
+        self.assertEqual([lane.lane_index for lane in lanes], [1, 2, 3, 4, 5, 6])
+        self.assertTrue(all(lane.started_from_run_id == source.id for lane in lanes))
+        self.assertEqual(
+            OptimizerControl.objects.filter(optimizer_run__in=lanes).count(),
+            6,
+        )
 
     @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6)
     def test_lane_race_requires_all_six_slots(self):
