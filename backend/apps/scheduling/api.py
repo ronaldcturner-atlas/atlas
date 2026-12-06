@@ -140,6 +140,7 @@ from .shared_rules import (
     sync_shared_rule_contract_settings,
 )
 from .workload_feasibility import build_workload_feasibility
+from .request_feasibility import review_request_placements
 from .trade_lifecycle import expire_started_trade_activity, shift_has_started
 
 
@@ -5967,7 +5968,7 @@ def _optimizer_start_options(request, version):
     return start_mode, source_run, None
 
 
-def _optimizer_authoritative_coverage_preflight(version, start_mode, source_run):
+def _optimizer_authoritative_coverage_preflight(version, start_mode, source_run, *, review_requests=False):
     """Report immutable assignment/request combinations that exceed capacity."""
     instances = list(
         ScheduleShiftInstance.objects.filter(
@@ -6142,7 +6143,7 @@ def _optimizer_authoritative_coverage_preflight(version, start_mode, source_run)
             'contributors': contributors,
         })
 
-    return {
+    report = {
         'status': 'conflict' if conflicts else 'ready',
         'has_conflicts': bool(conflicts),
         'conflict_count': len(conflicts),
@@ -6158,6 +6159,11 @@ def _optimizer_authoritative_coverage_preflight(version, start_mode, source_run)
             else 'No mandatory assignment capacity conflicts were found.'
         ),
     }
+    if review_requests:
+        report['request_review'] = review_request_placements(
+            version, instances, normalized_assignments, requests, start_mode, source_run,
+        )
+    return report
 
 
 def _optimizer_preflight_response(version, start_mode, source_run):
@@ -6189,7 +6195,7 @@ def schedule_version_optimizer_preflight(request, version_id):
     if start_error:
         return Response(start_error, status=status.HTTP_400_BAD_REQUEST)
     return Response(_optimizer_authoritative_coverage_preflight(
-        version, start_mode, source_run,
+        version, start_mode, source_run, review_requests=True,
     ))
 
 

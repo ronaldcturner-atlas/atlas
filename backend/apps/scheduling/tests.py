@@ -4307,6 +4307,106 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(block['remaining_maximum_weekend_assignments'], 24)
         self.assertEqual(report['status'], 'no_conflict_found')
 
+    def test_request_review_lists_both_dates_for_overnight_lock(self):
+        version = self._create_build_version()
+        physician = self._create_assignment_physician('overnight@example.com', 'Night Physician', [self.facility])
+        self.overnight_template.end_time = time(8)
+        self.overnight_template.save()
+        night = self._create_shift_instance(version, self.overnight_template, self.block.start_date)
+        morning = self._create_shift_instance(version, self.day_template, self.block.end_date)
+        assignment = ScheduleShiftAssignment.objects.create(
+            shift_instance=night, physician=physician, is_locked=True,
+            assignment_source=ScheduleShiftAssignment.AssignmentSource.MANUAL,
+        )
+        request = ScheduleRequest.objects.create(
+            schedule_block=self.block, physician=physician, date=morning.date,
+            request_type='SHIFT_ON', weight='HIGH',
+        )
+        request.shift_templates.add(self.day_template)
+        url = f'/api/schedule-versions/{version.id}/optimizer-preflight/'
+        report = self.client.post(url, {}, format='json').json()
+        self.assertFalse(report['has_conflicts'])
+        self.assertTrue(report['request_review']['complete'])
+        issue, = report['request_review']['conflicts']
+        self.assertEqual(issue['dates'], [night.date.isoformat(), morning.date.isoformat()])
+        self.assertEqual(issue['requests'][0]['id'], request.id)
+        self.assertEqual(issue['related_shifts'][0]['shift'], night.shift_template.name)
+        self.assertIn('Overlaps', issue['related_shifts'][0]['detail'])
+        self.assertTrue(ScheduleShiftAssignment.objects.get(pk=assignment.pk).is_locked)
+        self.assertTrue(ScheduleRequest.objects.filter(pk=request.id, weight='HIGH').exists())
+        self.assertFalse(OptimizerRun.objects.filter(schedule_version=version).exists())
+
+        night.end_datetime = morning.start_datetime
+        night.save(update_fields=['end_datetime'])
+        self.assertEqual(self.client.post(url, {}, format='json').json()['request_review']['conflicts'], [])
+
+    def test_request_review_reports_competing_requests_and_respects_alternative_placements(self):
+        version = self._create_build_version()
+        first = self._create_assignment_physician('first@example.com', 'First Physician', [self.facility])
+        second = self._create_assignment_physician('second@example.com', 'Second Physician', [self.facility])
+        for day in [self.block.start_date, self.block.end_date]:
+            self._create_shift_instance(version, self.day_template, day)
+            for physician in (first, second):
+                ScheduleRequest.objects.create(
+                    schedule_block=self.block, date=day, physician=physician,
+                    request_type='DAY_ON', weight='HIGH',
+                )
+        url = f'/api/schedule-versions/{version.id}/optimizer-preflight/'
+        review = self.client.post(url, {}, format='json').json()['request_review']
+        self.assertTrue(review['complete'])
+        self.assertEqual([row['dates'] for row in review['conflicts']],
+                         [[self.block.start_date.isoformat()], [self.block.end_date.isoformat()]])
+        for conflict in review['conflicts']:
+            self.assertEqual({row['physician'] for row in conflict['requests']}, {'First Physician', 'Second Physician'})
+            self.assertIn('1 available position', conflict['reason'])
+        for day in [self.block.start_date, self.block.end_date]:
+            self._create_shift_instance(version, self.overnight_template, day)
+        admin_request = ScheduleRequest.objects.create(
+            schedule_block=self.block, date=self.block.start_date, physician=first,
+            request_scope='ADMIN', request_type='SHIFT_ON', weight='FIXED',
+        )
+        admin_request.shift_templates.add(self.day_template)
+        self.assertEqual(self.client.post(url, {}, format='json').json()['request_review']['conflicts'], [])
+
+        admin_request.request_type = 'DAY_OFF'
+        admin_request.save(update_fields=['request_type'])
+        issue, = self.client.post(url, {}, format='json').json()['request_review']['conflicts']
+        self.assertEqual([(r['physician'], r['weight']) for r in issue['requests']],
+                         [('First Physician', 'High'), ('First Physician', 'Fixed')])
+        admin_request.weight = 'MEDIUM'
+        admin_request.save(update_fields=['weight'])
+        self.assertEqual(self.client.post(url, {}, format='json').json()['request_review']['conflicts'], [])
+
+    def test_request_review_uses_selected_source_locks_and_block_availability(self):
+        version = self._create_build_version()
+        physician = self._create_assignment_physician('working@example.com', 'Working Physician', [self.facility])
+        manual = self._create_assignment_physician('manual@example.com', 'Manual Physician', [self.facility])
+        contract = ContractUserAssignment.objects.get(physician=manual).contract
+        contract.manual_assignment_only = True
+        contract.save(update_fields=['manual_assignment_only'])
+        day = self.block.start_date
+        shift = self._create_shift_instance(version, self.day_template, day)
+        request = ScheduleRequest.objects.create(schedule_block=self.block, date=day, physician=physician,
+                                                 request_type='DAY_ON', weight='HIGH')
+        manual_on = ScheduleRequest.objects.create(schedule_block=self.block, date=day, physician=manual,
+                                                   request_type='SHIFT_ON', weight='FIXED')
+        manual_on.shift_templates.add(self.day_template)
+        url = f'/api/schedule-versions/{version.id}/optimizer-preflight/'
+        def review(start_mode):
+            return self.client.post(url, {'start_mode': start_mode}, format='json').json()['request_review']
+
+        issue, = review('FRESH_FILL')['conflicts']
+        self.assertEqual(issue['requests'][0]['id'], request.id)
+        self.assertIn(f'Manual Physician (Fixed Shift On #{manual_on.id})', issue['related_shifts'][0]['detail'])
+        self.block.user_planning_settings = {str(manual.id): {'unavailable_dates': [day.isoformat()]}}
+        self.block.save(update_fields=['user_planning_settings'])
+        self.assertEqual(review('FRESH_FILL')['conflicts'], [])
+        version.original_published_snapshot = {'assignments': [], 'locked_open_shift_instance_ids': [shift.id]}
+        version.save(update_fields=['original_published_snapshot'])
+        issue, = review('ORIGINAL_PUBLISHED_SCHEDULE')['conflicts']
+        self.assertEqual(issue['related_shifts'][0]['detail'], 'Locked open')
+        self.assertEqual(review('FRESH_FILL')['conflicts'], [])
+
     def test_optimizer_preflight_blocks_locked_assignment_request_overstaffing(self):
         locked_physician = self._create_assignment_physician(
             'locked-preflight@example.com', 'Locked Preflight', facilities=[self.facility],

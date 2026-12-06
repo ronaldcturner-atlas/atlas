@@ -463,6 +463,8 @@ The Schedule Block weekend-feasibility screen is an aggregate volume-capacity ch
 
 The Schedule Block request-off feasibility screen treats only **Fixed** and **High** Day Off and Shift Off requests as unavailable capacity. Medium and Low requests remain soft optimizer preferences and do not reduce the capacity shown by this feasibility test. The screen accounts for Facility eligibility, concurrent staffing requirements, and exact fixed coverage from manual-assignment-only users, but it is not a full feasibility proof because rest, workload, and other cross-date rules remain optimizer concerns.
 
+Before optimization, the Build workspace also checks whether High and Fixed requests can share the available shift positions in the selected starting schedule. It accounts for facility eligibility, locked-open and suppressed shifts, fixed assignments, and overlapping shift times, including the preceding published block. A conflict notice lists the affected dates, physicians, and requests for the scheduler to review. An incomplete check is identified on screen. The notice is advisory. The scheduler decides how to resolve it.
+
 ### Assignment and lifecycle rules
 
 A physician can have at most one default Contract per Domain. Assigning that physician to another Contract in the same Domain replaces the previous default assignment.

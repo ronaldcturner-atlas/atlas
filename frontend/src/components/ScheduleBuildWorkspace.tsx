@@ -278,6 +278,15 @@ type PopoverPosition = {
 }
 
 type OptimizerPreflight = {
+  request_review?: {
+    complete: boolean
+    conflicts: Array<{
+      dates: string[]
+      reason: string
+      requests: Array<{ id: number; date: string; physician: string; weight: string; type: string; shifts: string[] }>
+      related_shifts: Array<{ date: string; shift: string; detail: string }>
+    }>
+  }
   status: 'ready' | 'conflict'
   has_conflicts: boolean
   conflict_count: number
@@ -535,6 +544,43 @@ function formatDate(value: string) {
     year: 'numeric',
     timeZone: 'UTC',
   })
+}
+
+export function RequestFeasibilityNotice({ review }: { review: OptimizerPreflight['request_review'] }) {
+  if (!review) return null
+  return (
+    <>
+      {review.conflicts.length > 0 && (
+        <section className="optimizer-preflight-conflicts" role="alert" aria-label="Request feasibility conflicts">
+          <h3>Review conflicting High or Fixed requests</h3>
+          <div className="optimizer-preflight-conflict-list">
+            {review.conflicts.map((conflict) => (
+              <article className="optimizer-preflight-conflict" key={conflict.requests.map(request => request.id).join('-')}>
+                <div>
+                  <strong>{conflict.dates.map(formatDate).join(' · ')}</strong>
+                  <span>{conflict.reason}</span>
+                </div>
+                <ul>
+                  {conflict.requests.map(request => (
+                    <li key={request.id}>
+                      <strong>{request.physician}</strong>
+                      <span>{formatDate(request.date)} · {request.weight} {request.type}{request.shifts.length > 0 && ` · ${request.shifts.join(' or ')}`} · #{request.id}</span>
+                    </li>
+                  ))}
+                  {conflict.related_shifts.map((shift, index) => (
+                    <li key={index}>{formatDate(shift.date)} · {shift.shift} · {shift.detail}</li>
+                  ))}
+                </ul>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+      {!review.complete && (
+        <p role="status">The request feasibility check could not finish. Additional conflicts may exist.</p>
+      )}
+    </>
+  )
 }
 
 function readableRequestType(value: CalendarRequest['request_type']) {
@@ -2667,6 +2713,8 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
       {activeWorkspaceTab === 'statistics' ? (
         <OptimizerRunStatistics activeRunId={context.run_state?.active_run_id ?? null} />
       ) : <>
+
+      {!isOptimizerPreflightLoading && <RequestFeasibilityNotice review={optimizerPreflight?.request_review} />}
 
       {optimizerPreflight?.has_conflicts && (
         <section className="optimizer-preflight-conflicts" role="alert" aria-label="Mandatory assignment conflicts">
