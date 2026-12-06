@@ -1059,6 +1059,16 @@ def optimize_schedule_version_v2(
             'completion_score': float(final_score),
             'completion_score_breakdown': report['score_breakdown'],
             'completion_scoring_revision': optimizer_run.scoring_revision,
+            'request_violations_summary': report.get(
+                'request_violations_summary',
+                {'violations': 0, 'rewards': 0},
+            ),
+            'same_shift_violations_count': report.get(
+                'same_shift_violations_count', 0,
+            ),
+            'night_violations_count': report.get(
+                'night_violations_count', 0,
+            ),
             'v2_search': _compact_search_summary(search_result),
             'completed_against_launch_snapshot': bool(
                 configuration_changed_during_run

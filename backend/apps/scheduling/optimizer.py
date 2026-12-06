@@ -11467,6 +11467,14 @@ def build_violation_report(schedule_version, optimizer_run=None):
             for key, value in scoring['breakdown'].items()
         },
         'request_priority_summary': request_priority_summary,
+        'request_violations_summary': {
+            'violations': len(request_rows),
+            'rewards': 0,
+        },
+        'same_shift_violations_count': len(
+            scoring['same_shift_violations']
+        ),
+        'night_violations_count': night_report['night_violations_count'],
         'proportionality': {
             'total': float(scoring['proportionality_score']),
             **{
@@ -12059,6 +12067,13 @@ def recalculate_schedule_version_score(schedule_version, optimizer_run=None):
         'final_score': report['total_score'],
         'score_breakdown': breakdown,
         'proportionality': report['proportionality'],
+        'request_violations_summary': report[
+            'request_violations_summary'
+        ],
+        'same_shift_violations_count': report[
+            'same_shift_violations_count'
+        ],
+        'night_violations_count': report['night_violations_count'],
         'unfilled_shift_count': int(breakdown.get('coverage_score', 0) / COVERAGE_PENALTY),
         'workload_summary': workload_summary,
         'scoring_revision': scoring_revision,

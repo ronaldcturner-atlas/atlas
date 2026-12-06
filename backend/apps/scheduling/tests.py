@@ -7769,6 +7769,10 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(summary['source_run_id'], source_run.id)
         self.assertEqual(summary['source_stored_score'], 0.0)
         self.assertEqual(summary['source_rescored_score'], 0.0)
+        self.assertEqual(
+            summary['request_violations_summary'],
+            {'violations': 0, 'rewards': 0},
+        )
         self.assertEqual(v2_run.optimizer_debug, {})
         self.assertNotIn('swaps', summary['v2_search'])
         self.assertNotIn('neighborhoods', summary['v2_search'])
@@ -13061,6 +13065,10 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(request_rows[0]['violation_type'], 'REQUEST_DAY_OFF_VIOLATION')
         self.assertEqual(request_rows[0]['score_component'], 'request_score')
         self.assertEqual(request_rows[0]['penalty_amount'], payload['score_breakdown']['request_score'])
+        self.assertEqual(
+            payload['request_violations_summary'],
+            {'violations': 1, 'rewards': 0},
+        )
         request_summary = [
             row for row in payload['rule_summary']
             if row['score_component'] == 'request_score'
