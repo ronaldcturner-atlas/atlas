@@ -29,10 +29,9 @@ def env_int(name, default, minimum=None):
 SECRET_KEY = os.environ.get("SECRET_KEY", "unsafe-secret-key")
 DEBUG = env_bool("DEBUG", False)
 
-# Kept at one until run-isolation tests pass; deployment can then explicitly
-# raise it without another schema change.
+# Build runs one group of six isolated lanes.
 OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION = int(
-    os.environ.get("OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION", "1")
+    os.environ.get("OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION", "6")
 )
 OPTIMIZER_ENABLE_PARALLEL_ISOLATION = (
     env_bool("OPTIMIZER_ENABLE_PARALLEL_ISOLATION", False)
@@ -40,11 +39,16 @@ OPTIMIZER_ENABLE_PARALLEL_ISOLATION = (
 ATLAS_V2_ENABLED = (
     os.environ.get(
         "ATLAS_V2_ENABLED",
-        os.environ.get("ATLAS_V2_TEST_ENABLED", "False"),
+        os.environ.get("ATLAS_V2_TEST_ENABLED", "True"),
     ).strip().lower() in {'1', 'true', 'yes', 'on'}
 )
 # Compatibility setting for older deployments during the product transition.
 ATLAS_V2_TEST_ENABLED = ATLAS_V2_ENABLED
+ATLAS_DEFAULT_OPTIMIZER_ENGINE = os.environ.get('ATLAS_DEFAULT_OPTIMIZER_ENGINE', 'V3').strip().upper()
+if ATLAS_DEFAULT_OPTIMIZER_ENGINE not in ('V3', 'V2'):
+    raise ImproperlyConfigured('ATLAS_DEFAULT_OPTIMIZER_ENGINE must be V3 or V2.')
+if ATLAS_DEFAULT_OPTIMIZER_ENGINE == 'V2' and not ATLAS_V2_ENABLED:
+    raise ImproperlyConfigured('A V2 default requires ATLAS_V2_ENABLED.')
 # Every queued V2 run snapshots this internal revision. Future optimizer
 # behavior ships under a new supported revision, allowing the deployment
 # default to roll back without changing or relabeling already queued runs.

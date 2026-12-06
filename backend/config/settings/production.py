@@ -11,9 +11,7 @@ DEBUG = False
 ATLAS_ENABLE_DEVELOPMENT_ROLE_TEST = False
 ATLAS_ALLOW_SELF_SERVICE_ORGANIZATION_BOOTSTRAP = False
 REJECT_SHARED_TEST_PASSWORD = True
-# Historical V1 results remain readable, but production users may only launch
-# the V2 optimizer. V1-derived construction/scoring internals are still shipped
-# because V2 currently reuses those safety-critical components.
+# Historical V1 results remain readable. Build offers V3 and the V2 fallback.
 ATLAS_LEGACY_V1_LAUNCH_ENABLED = False
 
 

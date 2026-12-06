@@ -5906,6 +5906,314 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         )
 
     @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6)
+    def test_v3_fresh_fill_restarts_from_first_legal_schedule_with_unavoidable_fixed_request(self):
+        from .optimizer_v3.runner import load_context, run_v3
+
+        version = self._create_build_version()
+        day = self.block.start_date
+        doctor = self._create_assignment_physician('fresh@example.com', 'Fresh Fill', [self.facility])
+        locked = self._create_shift_instance(version, self.day_template, day)
+        available = self._create_shift_instance(version, self.day_template, day + timedelta(days=1))
+        source = OptimizerRun.objects.create(schedule_version=version, run_number=1, run_kind='COPY', status='COMPLETED')
+        for shift in (locked, available):
+            ScheduleShiftAssignment.objects.create(shift_instance=shift, physician=doctor, optimizer_run=source,
+                assignment_source='MANUAL' if shift == locked else 'OPTIMIZER', is_locked=shift == locked)
+        ScheduleRequest.objects.create(schedule_block=self.block, physician=doctor, date=available.date,
+            request_type='DAY_OFF', weight='FIXED')
+        contract = ContractUserAssignment.objects.get(domain=self.domain, physician=doctor).contract
+        contract.request_settings = {'weight_fixed': 50000}
+        contract.save(update_fields=['request_settings'])
+        ctx, locks, _ = load_context(version, source, 'FRESH_FILL')
+        self.assertEqual(ctx[2], {locked.pk: [doctor.pk], available.pk: []})
+        self.assertEqual(locks, {(locked.pk, doctor.pk)})
+        response = self.client.post(f'/api/schedule-versions/{version.pk}/run-optimizer/', {
+            'background': True, 'optimizer_engine': 'V3', 'start_mode': 'FRESH_FILL',
+            'currently_viewed_run_id': source.pk, 'lane_race': True, 'seed': 125,
+        }, format='json')
+        self.assertEqual(response.status_code, 202, response.data)
+        control = OptimizerControl.objects.filter(source_run=source).first()
+        control.started_at = timezone.now()
+        control.save(update_fields=['started_at'])
+        with self.assertRaises(InterruptedError):
+            run_v3(control, lambda: False, Mock(side_effect=InterruptedError('restart')))
+        run = control.optimizer_run
+        run.refresh_from_db()
+        initial = run.initial_score
+        self.assertGreaterEqual(initial, 50000)
+        self.assertFalse(ScheduleShiftAssignment.objects.filter(optimizer_run=run).exists())
+        run_v3(control, lambda: True, Mock())
+        run.refresh_from_db()
+        self.assertEqual((run.initial_score, run.final_score, run.completion_score), (initial, initial, initial))
+        self.assertEqual(run.optimizer_summary['assignments_made'], 2)
+        self.assertGreaterEqual(run.optimizer_summary['iterations_run'], 1)
+        self.assertEqual(run.optimizer_summary['improvement_count'], 0)
+        self.assertIsNone(run.started_from_run_id)
+        self.assertEqual(set(assignments_for_viewed_run(version, run).values_list('shift_instance_id', 'is_locked')),
+                         {(locked.pk, True), (available.pk, False)})
+
+    @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6)
+    def test_v3_ordinary_vacancy_keeps_source_score_even_when_filling_costs_more(self):
+        from .optimizer import build_violation_report
+        from .optimizer_v3.runner import run_v3
+
+        version = self._create_build_version()
+        doctor = self._create_assignment_physician('fill@example.com', 'Eligible Physician', [self.facility])
+        shift = self._create_shift_instance(version, self.day_template, self.block.start_date)
+        contract = ContractUserAssignment.objects.get(domain=self.domain, physician=doctor).contract
+        contract.request_settings = {'weight_medium': 4000}
+        contract.save(update_fields=['request_settings'])
+        ScheduleRequest.objects.create(schedule_block=self.block, physician=doctor, date=shift.date,
+                                       request_type='DAY_OFF', weight='MEDIUM')
+        source = OptimizerRun.objects.create(schedule_version=version, run_number=1, run_kind='COPY', status='COMPLETED')
+        initial = build_violation_report(version, source)
+        response = self.client.post(f'/api/schedule-versions/{version.pk}/run-optimizer/', {
+            'background': True, 'optimizer_engine': 'V3', 'start_mode': 'CURRENT_SCHEDULE',
+            'source_run_id': source.pk, 'lane_race': True, 'seed': 101,
+        }, format='json')
+        self.assertEqual(response.status_code, 202, response.data)
+        control = OptimizerControl.objects.filter(source_run=source).first()
+        control.started_at = timezone.now()
+        control.save(update_fields=['started_at'])
+        stop = []
+        run_v3(control, lambda: bool(stop), lambda *args, **kwargs: stop.append(True))
+        run = OptimizerRun.objects.get(pk=control.optimizer_run_id)
+        self.assertEqual(run.initial_score, initial['total_score'])
+        self.assertEqual(run.optimizer_summary['initial_score_breakdown'], initial['score_breakdown'])
+        self.assertEqual(run.final_score, build_violation_report(version, run)['total_score'])
+        self.assertGreater(run.final_score, run.initial_score)
+        self.assertEqual(run.optimizer_summary['first_complete_score'], run.final_score)
+        self.assertFalse(assignments_for_viewed_run(version, source).exists())
+        self.assertEqual(assignments_for_viewed_run(version, run).get().physician_id, doctor.pk)
+
+    @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6)
+    def test_v3_rebuilds_movable_assignment_after_eligibility_change(self):
+        from .optimizer import build_violation_report
+        from .optimizer_v3.runner import run_v3
+
+        version = self._create_build_version()
+        former = self._create_assignment_physician('former@example.com', 'Former Clinician', [self.facility])
+        current = self._create_assignment_physician('current@example.com', 'Current Clinician', [self.facility])
+        shift = self._create_shift_instance(version, self.day_template, self.block.start_date)
+        source = OptimizerRun.objects.create(schedule_version=version, run_number=1, run_kind='COPY', status='COMPLETED')
+        ScheduleShiftAssignment.objects.create(optimizer_run=source, shift_instance=shift, physician=former,
+                                               assignment_source='OPTIMIZER')
+        former.active = False
+        former.save(update_fields=['active'])
+        original = build_violation_report(version, source)
+        self.assertGreater(original['score_breakdown']['invalid_assignment_score'], 0)
+        response = self.client.post(f'/api/schedule-versions/{version.pk}/run-optimizer/', {
+            'background': True, 'optimizer_engine': 'V3', 'start_mode': 'CURRENT_SCHEDULE',
+            'source_run_id': source.pk, 'lane_race': True, 'seed': 101,
+        }, format='json')
+        self.assertEqual(response.status_code, 202, response.data)
+        control = OptimizerControl.objects.filter(source_run=source).first()
+        control.started_at = timezone.now()
+        control.save(update_fields=['started_at'])
+        stop = []
+        run_v3(control, lambda: bool(stop), lambda *args, **kwargs: stop.append(True))
+        run = OptimizerRun.objects.get(pk=control.optimizer_run_id)
+        self.assertEqual(run.initial_score, original['total_score'])
+        self.assertEqual(run.score_breakdown['invalid_assignment_score'], 0)
+        self.assertEqual(assignments_for_viewed_run(version, run).get().physician_id, current.pk)
+        self.assertEqual(assignments_for_viewed_run(version, source).get().physician_id, former.pk)
+
+    def test_v3_first_fresh_fill_seeds_manual_only_request_without_writing_live_assignments(self):
+        from .optimizer_v3.runner import launch_digest, load_context
+
+        version = self._create_build_version()
+        doctor = self._create_assignment_physician('night@example.com', 'Night Physician', [self.facility])
+        contract = ContractUserAssignment.objects.get(domain=self.domain, physician=doctor).contract
+        contract.manual_assignment_only = True
+        contract.save(update_fields=['manual_assignment_only'])
+        shift = self._create_shift_instance(version, self.overnight_template, self.block.start_date)
+        request = ScheduleRequest.objects.create(schedule_block=self.block, physician=doctor,
+            date=shift.date, request_type='SHIFT_ON', weight='HIGH')
+        request.shift_templates.add(self.overnight_template)
+        signature = launch_digest(version, None, 'FRESH_FILL')
+        ctx, locks, manual = load_context(version, None, 'FRESH_FILL')
+        self.assertEqual(ctx[2], {shift.pk: [doctor.pk]})
+        self.assertEqual(locks, {(shift.pk, doctor.pk)})
+        self.assertEqual(manual, locks)
+        self.assertFalse(ScheduleShiftAssignment.objects.filter(shift_instance=shift).exists())
+        self.assertEqual(signature, launch_digest(version, None, 'FRESH_FILL'))
+
+    def test_v3_fresh_fill_returns_legal_seat_when_two_high_requests_need_it(self):
+        from .optimizer_v3.challenger import Challenger
+        from .optimizer_v3.runner import load_context
+
+        version = self._create_build_version()
+        physicians = [self._create_assignment_physician(f'{name}@example.com', name, [self.facility])
+                      for name in ('First', 'Second')]
+        shift = self._create_shift_instance(version, self.day_template, self.block.start_date)
+        for physician in physicians:
+            ScheduleRequest.objects.create(schedule_block=self.block, physician=physician, date=shift.date,
+                                           request_type='DAY_ON', weight='HIGH')
+        ctx, locks, _ = load_context(version, None, 'FRESH_FILL')
+        engine = Challenger(ctx, locks, 125)
+        state, _, _ = engine.daily(shift.date, {}, True, 1)
+        self.assertEqual(len(state[shift.pk]), 1)
+        self.assertIn(state[shift.pk][0], {p.pk for p in physicians})
+        self.assertEqual(engine.authoritative(state)['request_violations'], 1)
+        self.assertEqual(ScheduleRequest.objects.filter(schedule_block=self.block, weight='HIGH').count(), 2)
+
+    def test_v3_original_snapshot_and_constant_repair_cost(self):
+        from ortools.sat.python import cp_model
+        from .optimizer_v3.challenger import Challenger
+        from .optimizer_v3.runner import load_context
+
+        version = self._create_build_version()
+        day = self.block.start_date
+        doctor = self._create_assignment_physician('snapshot@example.com', 'Snapshot', [self.facility])
+        locked = self._create_shift_instance(version, self.day_template, day)
+        vacant = self._create_shift_instance(version, self.day_template, day + timedelta(days=1))
+        version.original_published_snapshot = {'assignments': [{
+            'shift_instance_id': locked.pk, 'physician_id': doctor.pk, 'is_locked': True, 'assignment_source': 'MANUAL',
+        }], 'locked_open_shift_instance_ids': [vacant.pk]}
+        version.save(update_fields=['original_published_snapshot'])
+        ctx, locks, _ = load_context(version, None, 'ORIGINAL_PUBLISHED_SCHEDULE')
+        engine = Challenger(ctx, locks, 125, {})
+        engine.price(1, 4000.25)
+        engine.prepare()
+        solver = cp_model.CpSolver()
+        self.assertEqual(solver.solve(engine.model), cp_model.OPTIMAL)
+        self.assertEqual(solver.objective_value, 4000.25)
+        self.assertEqual(engine.authoritative(ctx[2])['breakdown']['coverage_score'], 1000)
+        self.assertEqual(locks, {(locked.pk, doctor.pk)})
+        vacant.refresh_from_db()
+        self.assertEqual(vacant.required_staffing, 1)
+
+    @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6)
+    def test_local_v3_continuation_preserves_checkpoint_and_reopens_locked_assignments(self):
+        from .optimizer_v3 import REVISION, RUN_KIND
+        from .optimizer_v3.runner import run_v3
+
+        version = self._create_build_version()
+        doctor = self._create_assignment_physician('v3@example.com', 'Trial Physician', [self.facility])
+        shift = self._create_shift_instance(version, self.day_template, self.block.start_date)
+        source = OptimizerRun.objects.create(
+            schedule_version=version, run_number=1, run_kind='BENCHMARK', status='COMPLETED',
+        )
+        ScheduleShiftAssignment.objects.create(
+            shift_instance=shift, physician=doctor, optimizer_run=source,
+            assignment_source='MANUAL', is_locked=True,
+        )
+        endpoint = f'/api/schedule-versions/{version.id}/run-optimizer/'
+        data = dict(background=True, optimizer_engine='V3', start_mode='CURRENT_SCHEDULE',
+                    source_run_id=source.pk, lane_race=True, seed=125)
+        with self.settings(ATLAS_DEFAULT_OPTIMIZER_ENGINE='V2'):
+            self.assertEqual(self.client.post(endpoint, data, format='json').status_code, 400)
+        response = self.client.post(endpoint, data, format='json')
+        self.assertEqual(response.status_code, 202, response.data)
+        lanes = OptimizerControl.objects.filter(source_run=source).order_by('optimizer_run__lane_index')
+        self.assertEqual(lanes.count(), 6)
+        control = lanes.first()
+        self.assertEqual((control.optimizer_run.run_kind, control.optimizer_run.optimizer_revision), (RUN_KIND, REVISION))
+        control.started_at = timezone.now()
+        control.save(update_fields=['started_at'])
+        with self.assertRaisesRegex(InterruptedError, 'test worker restart'):
+            run_v3(control, lambda: False, Mock(side_effect=InterruptedError('test worker restart')))
+        run = control.optimizer_run
+        run.refresh_from_db()
+        self.assertEqual(run.optimizer_debug['v3_checkpoint']['pairs'], [[shift.pk, doctor.pk]])
+        self.assertFalse(ScheduleShiftAssignment.objects.filter(optimizer_run=run).exists())
+        run_v3(control, lambda: True, Mock())
+        run.refresh_from_db()
+        self.assertEqual(run.status, OptimizerRun.Status.COMPLETED)
+        self.assertEqual(run.optimizer_summary['restart_count'], 1)
+        self.assertEqual(run.final_score, run.completion_score)
+        self.assertEqual(run.score_breakdown, run.completion_score_breakdown)
+        for result in (source, run):
+            rows = assignments_for_viewed_run(version, result)
+            self.assertEqual(list(rows.values_list('shift_instance_id', 'physician_id', 'is_locked')),
+                             [(shift.pk, doctor.pk, True)])
+
+    @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6)
+    def test_v3_worker_retains_checkpoint_and_retries_only_the_deadlocked_save(self):
+        from django.db import OperationalError
+        from psycopg.errors import DeadlockDetected
+        from .management.commands.run_optimizer_worker import Command
+        from .optimizer_v3 import runner
+
+        version = self._create_build_version()
+        doctor = self._create_assignment_physician('retry@example.com', 'Save Retry', [self.facility])
+        shift = self._create_shift_instance(version, self.day_template, self.block.start_date)
+        source = OptimizerRun.objects.create(
+            schedule_version=version, run_number=1, run_kind='BENCHMARK', status='COMPLETED',
+        )
+        ScheduleShiftAssignment.objects.create(
+            shift_instance=shift, physician=doctor, optimizer_run=source, assignment_source='MANUAL', is_locked=True,
+        )
+        response = self.client.post(
+            f'/api/schedule-versions/{version.id}/run-optimizer/',
+            dict(background=True, optimizer_engine='V3', start_mode='CURRENT_SCHEDULE',
+                 source_run_id=source.pk, lane_race=True, seed=481),
+            format='json',
+        )
+        self.assertEqual(response.status_code, 202)
+        control = OptimizerControl.objects.filter(source_run=source).order_by('optimizer_run__lane_index').first()
+        control.started_at = timezone.now()
+        control.stop_requested = True
+        control.save(update_fields=['started_at', 'stop_requested'])
+        run = control.optimizer_run
+        rows = ScheduleShiftAssignment.objects.filter(optimizer_run=run)
+
+        def deadlock_after_insert(version, lane):
+            self.assertEqual(lane.pk, run.pk)
+            self.assertEqual(rows.count(), 1)
+            raise OperationalError('final save deadlock') from DeadlockDetected()
+
+        with patch.object(runner.official, 'recalculate_schedule_version_score', side_effect=deadlock_after_insert):
+            Command()._run_control(control.pk)
+        run.refresh_from_db()
+        self.assertEqual(run.status, OptimizerRun.Status.RUNNING)
+        self.assertTrue(OptimizerControl.objects.filter(pk=control.pk).exists())
+        self.assertFalse(rows.exists())
+        checkpoint = run.optimizer_debug['v3_checkpoint']
+        self.assertEqual(checkpoint['pairs'], [[shift.pk, doctor.pk]])
+        finish = run.optimizer_debug['v3_pending_save']
+
+        with patch.object(runner.Adaptive, 'run') as search:
+            Command()._run_control(control.pk)
+        search.assert_not_called()
+        run.refresh_from_db()
+        self.assertEqual(run.status, OptimizerRun.Status.COMPLETED)
+        self.assertFalse(OptimizerControl.objects.filter(pk=control.pk).exists())
+        self.assertEqual(list(rows.values_list('shift_instance_id', 'physician_id', 'is_locked')),
+                         [(shift.pk, doctor.pk, True)])
+        self.assertEqual(run.completion_score, Decimal(checkpoint['rank'][0]))
+        self.assertEqual(run.optimizer_summary['runtime_seconds'], finish['runtime_seconds'])
+        self.assertEqual(run.optimizer_summary['stopped_reason'], finish['stopped_reason'])
+
+    @override_settings(
+        ATLAS_V2_ENABLED=True, ATLAS_LEGACY_V1_LAUNCH_ENABLED=False,
+        OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6,
+    )
+    def test_build_launch_uses_configured_default_or_explicit_engine_for_all_lanes(self):
+        from django.db import transaction
+
+        version = self._create_build_version()
+        self._create_shift_instance(version, self.day_template, self.block.start_date)
+        endpoint = f'/api/schedule-versions/{version.pk}/run-optimizer/'
+        for default, choice, expected_kind in [
+            ('V3', None, 'OPTIMIZER_V3'),
+            ('V3', 'V2', 'OPTIMIZER_V2'),
+            ('V2', None, 'OPTIMIZER_V2'),
+        ]:
+            with (
+                self.subTest(default=default, choice=choice),
+                self.settings(ATLAS_DEFAULT_OPTIMIZER_ENGINE=default),
+                transaction.atomic(),
+            ):
+                data = {'background': True, 'lane_race': True}
+                if choice is not None:
+                    data['optimizer_engine'] = choice
+                response = self.client.post(endpoint, data, format='json')
+                self.assertEqual(response.status_code, 202, response.data)
+                lanes = OptimizerRun.objects.filter(telemetry_group_id=response.data['telemetry_group_id'])
+                self.assertEqual(list(lanes.values_list('run_kind', flat=True)), [expected_kind] * 6)
+                transaction.set_rollback(True)
+
+    @override_settings(OPTIMIZER_MAX_CONCURRENT_RUNS_PER_VERSION=6)
     def test_lane_race_requires_all_six_slots(self):
         version = self._create_build_version()
         OptimizerRun.objects.create(
@@ -6362,7 +6670,9 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         ATLAS_OPTIMIZER_REVISION='v2.stable.2026-10-17',
         ATLAS_SCORING_REVISION='score.test.1',
     )
-    def test_production_optimizer_defaults_new_runs_to_v2(self):
+    def test_production_optimizer_defaults_new_runs_to_six_pinned_v3_lanes(self):
+        from .optimizer_v3 import REVISION, RUN_KIND
+
         version = self._create_build_version()
 
         response = self.client.post(
@@ -6375,17 +6685,13 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 202)
-        queued_run = OptimizerRun.objects.get(id=response.json()['id'])
-        self.assertEqual(queued_run.run_kind, 'OPTIMIZER_V2')
-        self.assertEqual(
-            queued_run.optimizer_revision, 'v2.stable.2026-10-17',
-        )
-        self.assertEqual(queued_run.scoring_revision, 'score.test.1')
-        self.assertTrue(queued_run.optimizer_commit)
-        self.assertEqual(
-            response.json()['optimizer_revision'],
-            'v2.stable.2026-10-17',
-        )
+        lanes = OptimizerRun.objects.filter(telemetry_group_id=response.data['telemetry_group_id'])
+        self.assertEqual(lanes.count(), 6)
+        for lane in lanes:
+            self.assertEqual((lane.run_kind, lane.optimizer_revision, lane.scoring_revision),
+                             (RUN_KIND, REVISION, 'score.test.1'))
+            self.assertTrue(lane.optimizer_commit)
+            self.assertTrue(lane.configuration_digest)
 
     @override_settings(
         ATLAS_V2_ENABLED=True,
@@ -6397,7 +6703,7 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
 
         response = self.client.post(
             f'/api/schedule-versions/{version.id}/run-optimizer/',
-            data={'background': True, 'start_mode': 'FRESH_FILL'},
+            data={'background': True, 'start_mode': 'FRESH_FILL', 'optimizer_engine': 'V2'},
             format='json',
         )
 

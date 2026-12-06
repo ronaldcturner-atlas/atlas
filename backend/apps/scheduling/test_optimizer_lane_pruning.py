@@ -1,8 +1,11 @@
 from datetime import timedelta
+from unittest import skipUnless
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.db import connection
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from .management.commands.benchmark_optimizer_scale import (
@@ -10,10 +13,12 @@ from .management.commands.benchmark_optimizer_scale import (
     SCALE_PROFILES,
 )
 from .management.commands.run_optimizer_worker import (
+    Command as WorkerCommand,
     _finalize_optimizer_lane_group,
     _maybe_prune_optimizer_lane_group,
 )
 from .models import OptimizerControl, OptimizerLaneSearch, OptimizerRun
+from .optimizer_v3 import RUN_KIND as V3_RUN_KIND
 
 
 class OptimizerLanePruningTests(TestCase):
@@ -144,6 +149,68 @@ class OptimizerLanePruningTests(TestCase):
             ).count(),
             1,
         )
+
+    def test_idle_worker_recovers_v3_once_after_restart(self):
+        lanes = OptimizerRun.objects.filter(telemetry_group_id=self.group_id)
+        lanes.update(run_kind=V3_RUN_KIND, status=OptimizerRun.Status.COMPLETED, final_score=100)
+        lanes.filter(pk=self.runs[2].pk).update(final_score=50)
+        # The winning worker died after its lane save, before releasing its control.
+        OptimizerControl.objects.exclude(pk=self.controls[2].pk).delete()
+        for _ in range(2):
+            WorkerCommand().handle(once=True, parallel_workers=1, poll_seconds=0.1)
+        self.search.refresh_from_db()
+        self.assertEqual(self.search.status, OptimizerLaneSearch.Status.COMPLETED)
+        self.assertEqual(self.search.winner_id, self.runs[2].pk)
+        self.assertEqual(lanes.count(), 1)
+        self.assertFalse(OptimizerControl.objects.exists())
+        self.assertEqual(len(self.search.lane_telemetry), 6)
+
+    def test_idle_recovery_requires_all_terminal_v3_lanes(self):
+        lanes = OptimizerRun.objects.filter(telemetry_group_id=self.group_id)
+        OptimizerControl.objects.all().delete()
+        lanes.update(run_kind='OPTIMIZER_V2', status=OptimizerRun.Status.COMPLETED, final_score=100)
+        WorkerCommand().handle(once=True, parallel_workers=1, poll_seconds=0.1)
+        lanes.update(run_kind=V3_RUN_KIND)
+        lanes.filter(pk=self.runs[-1].pk).update(status=OptimizerRun.Status.RUNNING)
+        WorkerCommand().handle(once=True, parallel_workers=1, poll_seconds=0.1)
+        self.search.refresh_from_db()
+        self.assertEqual(self.search.status, OptimizerLaneSearch.Status.RUNNING)
+        self.assertIsNone(self.search.winner_id)
+        self.assertEqual(lanes.count(), 6)
+
+    @override_settings(ATLAS_DEFAULT_OPTIMIZER_ENGINE='V2')
+    def test_v2_rollback_still_recovers_finished_v3_lanes(self):
+        OptimizerControl.objects.all().delete()
+        OptimizerRun.objects.filter(telemetry_group_id=self.group_id).update(
+            run_kind=V3_RUN_KIND, status=OptimizerRun.Status.COMPLETED, final_score=100,
+        )
+        WorkerCommand().handle(once=True, parallel_workers=1, poll_seconds=0.1)
+        self.search.refresh_from_db()
+        self.assertEqual(self.search.status, OptimizerLaneSearch.Status.COMPLETED)
+        self.assertEqual(self.search.winner_id, self.runs[0].pk)
+
+    @skipUnless(connection.vendor == 'postgresql', 'Checks a PostgreSQL transaction abort.')
+    def test_v3_promotion_rollback_keeps_every_finalist_for_idle_retry(self):
+        lanes = OptimizerRun.objects.filter(telemetry_group_id=self.group_id)
+        lanes.update(run_kind=V3_RUN_KIND, status=OptimizerRun.Status.COMPLETED, final_score=100)
+        OptimizerControl.objects.all().delete()
+
+        def abort_group_completion(*args, **kwargs):
+            with connection.cursor() as cursor:
+                cursor.execute("DO $$ BEGIN RAISE EXCEPTION 'test rollback' USING ERRCODE='40P01'; END $$")
+
+        with patch.object(OptimizerLaneSearch, 'save', side_effect=abort_group_completion):
+            WorkerCommand().handle(once=True, parallel_workers=1, poll_seconds=0.1)
+        self.search.refresh_from_db()
+        self.assertIsNone(self.search.winner_id)
+        self.assertEqual(self.search.status, OptimizerLaneSearch.Status.RUNNING)
+        self.assertEqual(lanes.filter(is_internal_lane=True).count(), 6)
+
+        WorkerCommand().handle(once=True, parallel_workers=1, poll_seconds=0.1)
+        self.search.refresh_from_db()
+        self.assertEqual(self.search.status, OptimizerLaneSearch.Status.COMPLETED)
+        self.assertEqual(self.search.winner_id, self.runs[0].pk)
+        self.assertEqual(lanes.count(), 1)
 
     def test_finalizer_removes_all_internal_lanes_when_none_is_valid(self):
         OptimizerControl.objects.filter(

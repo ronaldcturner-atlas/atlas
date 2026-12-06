@@ -124,10 +124,12 @@ the frontend truly runs on a different site; secure cookies remain mandatory.
 `Strict` is also supported for a same-site deployment with no external login
 links.
 
-Production users can launch only the current V2 optimizer. Historical V1 runs
-remain readable, while new V1 run requests are rejected. Internal V1-derived
-construction and scoring modules remain in the deployed image because V2 still
-uses those validated components.
+Build defaults to ATLAS V3 for new six-lane searches. Schedulers may explicitly
+select ATLAS V2. Keep the existing V2 and scoring revision settings for fallback
+and historical reproducibility. To roll back new searches, set
+`ATLAS_DEFAULT_OPTIMIZER_ENGINE=V2` and reload the backend configuration.
+Workers on this release finish and recover already queued V3 groups. Restore
+`V3` to resume the standard default. Historical V1 runs remain readable.
 
 Atlas honors Railway's forwarded HTTPS header, redirects direct HTTP requests to
 HTTPS, and begins beta with a one-hour HSTS duration. `SECURE_HSTS_SECONDS` can

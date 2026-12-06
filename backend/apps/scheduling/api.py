@@ -97,6 +97,7 @@ from .optimizer import (
     recalculate_schedule_version_score,
 )
 from .optimizer_v2_runner import V2_RUN_KIND
+from .optimizer_v3 import REVISION as V3_REVISION, RUN_KIND as V3_RUN_KIND
 from .optimizer_lineage import inherited_optimizer_lineage
 from .optimizer_revisions import (
     code_release_identifier,
@@ -844,7 +845,7 @@ def published_schedule(request):
             continue
         active_run = active_runs.get(version_id)
         if active_run is not None and active_run.run_kind in (
-            'COPY', 'BENCHMARK', 'OPTIMIZER_V2', 'OPTIMIZER_V2_TEST',
+            'COPY', 'BENCHMARK', 'OPTIMIZER_V3', 'OPTIMIZER_V2', 'OPTIMIZER_V2_TEST',
         ):
             if assignment['optimizer_run_id'] != active_run.id:
                 continue
@@ -5583,6 +5584,7 @@ def schedule_block_build_context(request, block_id):
             'can_manage_build_workspace': can_manage,
             'can_view_preview': can_view_preview,
             'can_publish_schedule': False,
+            'default_optimizer_engine': settings.ATLAS_DEFAULT_OPTIMIZER_ENGINE,
             'atlas_v2_enabled': bool(getattr(settings, 'ATLAS_V2_ENABLED', False)),
             'atlas_v2_test_enabled': bool(getattr(settings, 'ATLAS_V2_ENABLED', False)),
             'domains': [{
@@ -5673,6 +5675,7 @@ def schedule_block_build_context(request, block_id):
             'can_publish_schedule': can_manage and has_permission(
                 request.user, 'publish_schedule', domain=block.domain,
             ),
+            'default_optimizer_engine': settings.ATLAS_DEFAULT_OPTIMIZER_ENGINE,
             'atlas_v2_enabled': bool(
                 getattr(settings, 'ATLAS_V2_ENABLED', False)
             ),
@@ -5896,15 +5899,16 @@ def _parse_optimizer_engine(request):
     legacy_v1_enabled = getattr(
         settings, 'ATLAS_LEGACY_V1_LAUNCH_ENABLED', False,
     )
-    # Internal development and regression suites may still exercise V1
-    # explicitly or by omission. Production hard-disables that compatibility
-    # path, making V2 the unavoidable default there.
-    default_engine = 'V1' if legacy_v1_enabled else 'V2'
+    default_engine = settings.ATLAS_DEFAULT_OPTIMIZER_ENGINE
+    if legacy_v1_enabled and not request.data.get('lane_race'):
+        default_engine = 'V1'
     value = request.data.get('optimizer_engine', default_engine)
     if value == 'V2_TEST':
         value = 'V2'
+    if value == 'V3' and settings.ATLAS_DEFAULT_OPTIMIZER_ENGINE == 'V3':
+        return value, None
     if value not in ('V1', 'V2'):
-        return None, {'optimizer_engine': 'Use V2.'}
+        return None, {'optimizer_engine': 'Select an available optimizer engine.'}
     if value == 'V1' and not legacy_v1_enabled:
         return None, {
             'optimizer_engine': (
@@ -6207,7 +6211,7 @@ def _run_optimizer_response(request, version):
         return Response(start_error, status=status.HTTP_400_BAD_REQUEST)
     if (
         start_mode == OptimizerRun.StartMode.ORIGINAL_PUBLISHED_SCHEDULE
-        and optimizer_engine != 'V2'
+        and optimizer_engine not in ('V2', 'V3')
     ):
         return Response({
             'start_mode': 'Original Published Schedule requires Atlas V2.',
@@ -6228,9 +6232,9 @@ def _run_optimizer_response(request, version):
             {'optimizer_engine': str(revision_error)},
             status=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
-    if optimizer_engine == 'V2':
+    if optimizer_engine in ('V2', 'V3'):
         return Response({
-            'optimizer_engine': 'Atlas V2 must run in the background.',
+            'optimizer_engine': f'Atlas {optimizer_engine} must run in the background.',
         }, status=status.HTTP_400_BAD_REQUEST)
     preflight_response = _optimizer_preflight_response(
         version, start_mode, source_run,
@@ -6386,7 +6390,7 @@ def schedule_version_run_optimizer(request, version_id):
         return Response(start_error, status=status.HTTP_400_BAD_REQUEST)
     if (
         start_mode == OptimizerRun.StartMode.ORIGINAL_PUBLISHED_SCHEDULE
-        and optimizer_engine != 'V2'
+        and optimizer_engine not in ('V2', 'V3')
     ):
         return Response({
             'start_mode': 'Original Published Schedule requires Atlas V2.',
@@ -6426,7 +6430,9 @@ def schedule_version_run_optimizer(request, version_id):
         token = UUID(str(token)) if token else UUID(int=secrets.randbits(128))
     except ValueError:
         return Response({'detail': 'Invalid search token.'}, status=400)
-    lane_race = bool(request.data.get('lane_race'))
+    lane_race = bool(request.data.get('lane_race', optimizer_engine == 'V3'))
+    if optimizer_engine == 'V3' and not lane_race:
+        return Response({'lane_race': 'Use a grouped Build search for ATLAS V3.'}, status=400)
     lane_count = 6 if lane_race else 1
     telemetry_group_id = (
         UUID(int=secrets.randbits(128)) if lane_race else None
@@ -6512,6 +6518,11 @@ def schedule_version_run_optimizer(request, version_id):
                 else dict(source_run.backdated_shift_template_revisions or {})
                 if source_run is not None else {}
             )
+            revision_fields = {}
+            if optimizer_engine == 'V3':
+                from .optimizer_v3.runner import launch_digest
+                optimizer_revision = V3_REVISION
+                revision_fields['configuration_digest'] = launch_digest(locked_version, source_run, start_mode)
             created_runs = []
             for lane_index in range(lane_count):
                 lane_seed = (
@@ -6545,8 +6556,9 @@ def schedule_version_run_optimizer(request, version_id):
                     run_kind=(
                         V2_RUN_KIND
                         if optimizer_engine == 'V2'
-                        else 'OPTIMIZER'
+                        else V3_RUN_KIND if optimizer_engine == 'V3' else 'OPTIMIZER'
                     ),
+                    **revision_fields,
                     optimizer_revision=optimizer_revision,
                     scoring_revision=scoring_revision,
                     optimizer_commit=code_release_identifier(),

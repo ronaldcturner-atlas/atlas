@@ -11,8 +11,8 @@ from time import monotonic
 
 from django.conf import settings
 from django.core.management.base import BaseCommand
-from django.db import close_old_connections, connection, transaction
-from django.db.models import Q
+from django.db import OperationalError, close_old_connections, connection, transaction
+from django.db.models import Count, OuterRef, Q, Subquery
 from django.utils import timezone
 
 from apps.scheduling.models import (
@@ -29,12 +29,14 @@ from apps.scheduling.optimizer_v2_runner import (
     _failure_configuration_snapshot,
     optimize_schedule_version_v2,
 )
+from apps.scheduling.optimizer_v3 import RUN_KIND as V3_RUN_KIND
 from apps.scheduling.trade_lifecycle import expire_started_trade_activity
 
 
 DEFAULT_JOB_TIMEOUT_SECONDS = 16 * 60
 _HELD_CONTROL_LOCKS = set()
 LANE_RACE_SIZE = 6
+V3_RECOVERY_POLL_SECONDS = 5
 LANE_PRUNE_CHECKPOINTS = {
     6: 15,
     5: 20,
@@ -223,6 +225,21 @@ def _finalize_optimizer_lane_group(group_id):
         return winner.id
 
 
+def _pending_v3_groups():
+    terminal_lanes = (
+        OptimizerRun.objects.filter(
+            telemetry_group_id=OuterRef('pk'), is_internal_lane=True,
+            run_kind=V3_RUN_KIND,
+            status__in=(OptimizerRun.Status.COMPLETED, OptimizerRun.Status.FAILED),
+        ).order_by().values('telemetry_group_id').annotate(total=Count('pk'))
+        .values('total')
+    )
+    return OptimizerLaneSearch.objects.filter(
+        status=OptimizerLaneSearch.Status.RUNNING, winner__isnull=True,
+        lane_count=Subquery(terminal_lanes[:1]),
+    ).order_by('created_at', 'pk')
+
+
 def _finalize_legacy_optimizer_lane_group(group_id):
     """Finish a grouped search queued before internal lanes were introduced."""
     runs = list(
@@ -321,6 +338,7 @@ class Command(BaseCommand):
         """Start isolated workers only while queued optimizer jobs exist."""
         maximum_workers = max(int(options['parallel_workers']), 1)
         children = {}
+        next_recovery_check = 0.0
         stop_requested = [False]
 
         def request_stop(_signum, _frame):
@@ -346,6 +364,11 @@ class Command(BaseCommand):
                     optimizer_run__status=OptimizerRun.Status.RUNNING,
                 ).count()
                 desired_workers = min(maximum_workers, queued_jobs)
+                if (not desired_workers and not children
+                        and monotonic() >= next_recovery_check):
+                    next_recovery_check = monotonic() + V3_RECOVERY_POLL_SECONDS
+                    if _pending_v3_groups().exists():
+                        desired_workers = 1
                 while len(children) < desired_workers:
                     child = subprocess.Popen(
                         self._child_worker_command(options),
@@ -421,6 +444,45 @@ class Command(BaseCommand):
                     control.save(update_fields=['started_at'])
                 return control.pk
             return None
+
+    def _finish_v3_group(self, group_id):
+        try:
+            with transaction.atomic():
+                winner_id = _finalize_optimizer_lane_group(group_id)
+                if winner_id is not None:
+                    # Losers' controls cascade. A winning lane can still have a
+                    # control if it crashed between its lane save and cleanup.
+                    OptimizerControl.objects.filter(optimizer_run_id=winner_id).delete()
+                return winner_id
+        except OperationalError as exc:
+            if getattr(exc.__cause__, 'sqlstate', None) not in ('40P01', '40001'):
+                raise
+            self.stderr.write(f'V3 group {group_id}: winner selection will retry.')
+            return None
+
+    def _recover_v3_group(self):
+        # A group row survives the last lane's queue entry and a full worker restart.
+        with transaction.atomic():
+            group = _pending_v3_groups().select_for_update(skip_locked=True).first()
+            if group is None:
+                return
+            control_ids = list(OptimizerControl.objects.filter(
+                optimizer_run__telemetry_group_id=group.pk,
+            ).values_list('pk', flat=True))
+            if control_ids and connection.vendor == 'postgresql':
+                # A terminal lane can still be writing its trajectory. Its ordinary
+                # session lock disappears if the worker dies before deleting the control.
+                with connection.cursor() as cursor:
+                    for control_id in control_ids:
+                        cursor.execute(
+                            'SELECT pg_try_advisory_xact_lock(%s)',
+                            [self._advisory_lock_key(control_id)],
+                        )
+                        if not cursor.fetchone()[0]:
+                            return
+            winner_id = self._finish_v3_group(group.pk)
+        if winner_id is not None:
+            self.stdout.write(f'Recovered V3 group {group.pk} with winner {winner_id}.')
 
     @staticmethod
     def _store_live_best_score(control_id, score):
@@ -576,8 +638,18 @@ class Command(BaseCommand):
 
             signal.signal(signal.SIGALRM, timeout_handler)
             signal.setitimer(signal.ITIMER_REAL, effective_job_timeout_seconds)
+        retry_v3_save = False
+        resuming_v3_save = False
         try:
-            if control.optimizer_run.run_kind in V2_RUN_KINDS:
+            if control.optimizer_run.run_kind == V3_RUN_KIND:
+                from apps.scheduling.optimizer_v3.runner import V3CheckpointSaveDeadlocked, run_v3
+                resuming_v3_save = "v3_pending_save" in (control.optimizer_run.optimizer_debug or {})
+                try:
+                    run_v3(control, stop_requested, publish_progress)
+                except V3CheckpointSaveDeadlocked:
+                    retry_v3_save = True
+                    self.stderr.write(f"V3 lane {control.optimizer_run_id}: checkpoint retained for save retry.")
+            elif control.optimizer_run.run_kind in V2_RUN_KINDS:
                 optimize_schedule_version_v2(
                     control.schedule_version,
                     created_by=control.optimizer_run.created_by,
@@ -642,7 +714,7 @@ class Command(BaseCommand):
                     }
             debug.update({
                 'optimizer_engine': (
-                    'V2' if failed_run.run_kind in V2_RUN_KINDS else 'V1'
+                    'V3' if failed_run.run_kind == V3_RUN_KIND else 'V2' if failed_run.run_kind in V2_RUN_KINDS else 'V1'
                 ),
                 'failure_diagnostic': failure_diagnostic,
             })
@@ -665,20 +737,32 @@ class Command(BaseCommand):
                 sample_verified_best(latest_live_score[0], force=True)
             progress_executor.shutdown(wait=True)
             pruning_executor.shutdown(wait=True)
-            OptimizerRun.objects.filter(pk=control.optimizer_run_id).update(
-                trajectory_telemetry=trajectory_samples,
-            )
+            if not resuming_v3_save or not control.optimizer_run.trajectory_telemetry:
+                OptimizerRun.objects.filter(pk=control.optimizer_run_id).update(
+                    trajectory_telemetry=trajectory_samples,
+                )
             if alarm_supported and effective_job_timeout_seconds > 0:
                 signal.setitimer(signal.ITIMER_REAL, 0)
                 signal.signal(signal.SIGALRM, previous_handler)
-            OptimizerControl.objects.filter(pk=control_id).delete()
-            _finalize_optimizer_lane_group(lane_group_id)
+            if not retry_v3_save:
+                OptimizerControl.objects.filter(pk=control_id).delete()
+                if control.optimizer_run.run_kind == V3_RUN_KIND:
+                    # The finalizer locks every finalist. Start it only after peers
+                    # have committed their assignment rows and trajectory telemetry.
+                    # Idle recovery separately handles controls abandoned by a crash.
+                    if lane_group_id and not OptimizerControl.objects.filter(
+                        optimizer_run__telemetry_group_id=lane_group_id,
+                    ).exists():
+                        self._finish_v3_group(lane_group_id)
+                else:
+                    _finalize_optimizer_lane_group(lane_group_id)
 
     def handle(self, *args, **options):
         if int(options['parallel_workers']) > 1:
             return self._run_parallel_supervisor(options)
         next_trade_cleanup = 0.0
         next_request_audit_cleanup = 0.0
+        next_recovery_check = 0.0
         while True:
             now = monotonic()
             if now >= next_trade_cleanup:
@@ -702,6 +786,9 @@ class Command(BaseCommand):
                 if options['once']:
                     return
                 continue
+            if now >= next_recovery_check:
+                next_recovery_check = now + V3_RECOVERY_POLL_SECONDS
+                self._recover_v3_group()
             if options['once']:
                 return
             time.sleep(max(options['poll_seconds'], 0.1))

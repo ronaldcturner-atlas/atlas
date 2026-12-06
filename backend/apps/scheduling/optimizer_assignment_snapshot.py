@@ -378,6 +378,7 @@ def prepare_authoritative_requests(
     manual_assignment_only_physician_ids,
     optimizer_run,
     created_by,
+    persist_new_rows=True,
 ):
     """Load requests and seed authoritative manual-only Shift On rows."""
     requests = (
@@ -493,10 +494,11 @@ def prepare_authoritative_requests(
             )
             manual_only_request_assignments_seeded += 1
     if manual_only_request_assignment_rows:
-        ScheduleShiftAssignment.objects.bulk_create(
-            manual_only_request_assignment_rows,
-            batch_size=500,
-        )
+        if persist_new_rows:
+            ScheduleShiftAssignment.objects.bulk_create(
+                manual_only_request_assignment_rows,
+                batch_size=500,
+            )
         assignments.extend(manual_only_request_assignment_rows)
 
     return PreparedRequestSnapshot(
