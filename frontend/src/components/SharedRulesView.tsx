@@ -25,6 +25,26 @@ type FormState = {
 
 const emptyForm = (): FormState => ({ name: '', active: true, contract_settings: [], shift_template_ids: [], period_type: 'SCHEDULE_BLOCK', units: 'SHIFTS', spread_violations: true })
 
+export function adjustSelectedContractSettings(settings: SettingDraft[], selectedContractIds: number[], field: BulkSettingField, delta: number) {
+  const selectedIds = new Set(selectedContractIds)
+  let changedCount = 0
+  let skippedCount = 0
+  const nextSettings = settings.map((setting) => {
+    if (!selectedIds.has(setting.contract_id) || setting[field] === '') return setting
+    const nextValue = Math.max(0, Number(setting[field]) + delta)
+    const minimum = field === 'min_value' ? nextValue : setting.min_value === '' ? null : Number(setting.min_value)
+    const maximum = field === 'max_value' ? nextValue : setting.max_value === '' ? null : Number(setting.max_value)
+    if (minimum !== null && maximum !== null && minimum > maximum) {
+      skippedCount += 1
+      return setting
+    }
+    if (nextValue === Number(setting[field])) return setting
+    changedCount += 1
+    return { ...setting, [field]: String(nextValue) }
+  })
+  return { settings: nextSettings, changedCount, skippedCount }
+}
+
 function formSignature(form: FormState) {
   return JSON.stringify({
     ...form,
@@ -61,6 +81,7 @@ export default function SharedRulesView({ onShowContracts, onShowSharedRules, on
   const [initialFormSignature, setInitialFormSignature] = useState(() => formSignature(emptyForm()))
   const [closeConfirmationOpen, setCloseConfirmationOpen] = useState(false)
   const [bulkSelectedContractIds, setBulkSelectedContractIds] = useState<number[]>([])
+  const [bulkAdjustmentNotice, setBulkAdjustmentNotice] = useState<string | null>(null)
   const [copySource, setCopySource] = useState<SharedRule | null>(null)
   const [copyRegionId, setCopyRegionId] = useState('')
   const [copyDomainId, setCopyDomainId] = useState('')
@@ -138,26 +159,15 @@ export default function SharedRulesView({ onShowContracts, onShowSharedRules, on
   const adjustSelectedSettings = (field: BulkSettingField, delta: number) => {
     if (!bulkSelectedContractIds.length) return
     setError(null)
-    const selectedIds = new Set(bulkSelectedContractIds)
-    const invalidRange = form.contract_settings.some((setting) => {
-      if (!selectedIds.has(setting.contract_id) || setting[field] === '') return false
-      const nextValue = Math.max(0, Number(setting[field]) + delta)
-      const minimum = field === 'min_value' ? nextValue : setting.min_value === '' ? null : Number(setting.min_value)
-      const maximum = field === 'max_value' ? nextValue : setting.max_value === '' ? null : Number(setting.max_value)
-      return minimum !== null && maximum !== null && minimum > maximum
-    })
-    if (invalidRange) {
-      setError('The selected Contracts cannot be changed because Minimum may not exceed Maximum.')
-      return
-    }
-    setForm({ ...form, contract_settings: form.contract_settings.map((setting) => {
-      if (!selectedIds.has(setting.contract_id) || setting[field] === '') return setting
-      return { ...setting, [field]: String(Math.max(0, Number(setting[field]) + delta)) }
-    }) })
+    const result = adjustSelectedContractSettings(form.contract_settings, bulkSelectedContractIds, field, delta)
+    setForm((current) => ({ ...current, contract_settings: result.settings }))
+    setBulkAdjustmentNotice(result.skippedCount
+      ? `${result.changedCount} Contract${result.changedCount === 1 ? '' : 's'} changed; ${result.skippedCount} left unchanged because Minimum may not exceed Maximum.`
+      : null)
   }
   const openCreate = () => {
     const draft = emptyForm()
-    setEditingId(null); setEditingRule(null); setForm(draft); setInitialFormSignature(formSignature(draft)); setCloseConfirmationOpen(false); setBulkSelectedContractIds([]); setError(null); setNotice(null); setModalOpen(true)
+    setEditingId(null); setEditingRule(null); setForm(draft); setInitialFormSignature(formSignature(draft)); setCloseConfirmationOpen(false); setBulkSelectedContractIds([]); setBulkAdjustmentNotice(null); setError(null); setNotice(null); setModalOpen(true)
   }
   const openEdit = (rule: SharedRule) => {
     const draft: FormState = { name: rule.name, active: rule.active, period_type: rule.period_type, units: rule.units, shift_template_ids: rule.shift_templates.map((template) => template.id), spread_violations: rule.contracts.every((contract) => contract.spread_violations), contract_settings: rule.contracts.map((contract) => ({ contract_id: contract.id, enabled: contract.enabled, min_value: contract.min_value, max_value: contract.max_value, min_penalty_weight: contract.min_penalty_weight, max_penalty_weight: contract.max_penalty_weight, max_same_shifts_in_row: contract.max_same_shifts_in_row || '', max_same_shifts_in_row_penalty_weight: contract.max_same_shifts_in_row_penalty_weight || '', spread_violations: contract.spread_violations })) }
@@ -167,6 +177,7 @@ export default function SharedRulesView({ onShowContracts, onShowSharedRules, on
     setInitialFormSignature(formSignature(draft))
     setCloseConfirmationOpen(false)
     setBulkSelectedContractIds(rule.contracts.map((contract) => contract.id))
+    setBulkAdjustmentNotice(null)
     setError(null); setNotice(null); setModalOpen(true)
   }
   const closeEditorWithoutSaving = () => {
@@ -275,7 +286,7 @@ export default function SharedRulesView({ onShowContracts, onShowSharedRules, on
         <p className="section-help">Spread violations can be set independently for each participating contract below.</p>
       </div><div className="shared-rule-template-grid">{availableTemplates.map((template) => <label key={template.id}><input type="checkbox" checked={form.shift_template_ids.includes(template.id)} onChange={(event) => setForm((current) => ({ ...current, shift_template_ids: event.target.checked ? [...current.shift_template_ids, template.id] : current.shift_template_ids.filter((id) => id !== template.id) }))} /><span><strong>{template.name}</strong><small>{template.facility_name}</small></span></label>)}</div>
       {form.shift_template_ids.length > 0 && <div className="shared-rule-compatibility">{compatibility.map((row) => <div key={row.contract.id} className={row.eligibleCount ? (row.eligibleCount === row.totalCount ? 'compatible' : 'partial') : 'incompatible'}><strong>{row.contract.name}</strong><span>{row.eligibleCount === 0 ? 'Incompatible' : row.eligibleCount === row.totalCount ? 'Compatible' : `Compatible with ${row.eligibleCount} of ${row.totalCount} shifts`}</span></div>)}</div>}</section>
-      {selectedContracts.length >= 1 && <section className="shared-rule-step"><div className="shared-rule-limit-heading"><h3>3. Contract limits</h3><div className="shared-rule-selection-actions"><button type="button" onClick={() => setBulkSelectedContractIds(form.contract_settings.map((setting) => setting.contract_id))}>Select All</button><button type="button" onClick={() => setBulkSelectedContractIds([])}>Deselect All</button></div></div><div className="shared-rule-bulk-controls" aria-label="Adjust selected Contract limits"><div><span>Minimum</span><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('min_value', -1)} aria-label="Decrease selected minimums by 1">−1</button><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('min_value', 1)} aria-label="Increase selected minimums by 1">+1</button></div><div><span>Maximum</span><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('max_value', -1)} aria-label="Decrease selected maximums by 1">−1</button><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('max_value', 1)} aria-label="Increase selected maximums by 1">+1</button></div><div><span>Minimum penalty</span><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('min_penalty_weight', -1000)} aria-label="Decrease selected minimum penalties by 1,000">−1,000</button><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('min_penalty_weight', 1000)} aria-label="Increase selected minimum penalties by 1,000">+1,000</button></div><div><span>Maximum penalty</span><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('max_penalty_weight', -1000)} aria-label="Decrease selected maximum penalties by 1,000">−1,000</button><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('max_penalty_weight', 1000)} aria-label="Increase selected maximum penalties by 1,000">+1,000</button></div></div><div className="shared-rule-limit-list">{form.contract_settings.map((setting) => {
+      {selectedContracts.length >= 1 && <section className="shared-rule-step"><div className="shared-rule-limit-heading"><h3>3. Contract limits</h3><div className="shared-rule-selection-actions"><button type="button" onClick={() => setBulkSelectedContractIds(form.contract_settings.map((setting) => setting.contract_id))}>Select All</button><button type="button" onClick={() => setBulkSelectedContractIds([])}>Deselect All</button></div></div><div className="shared-rule-bulk-controls" aria-label="Adjust selected Contract limits"><div><span>Minimum</span><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('min_value', -1)} aria-label="Decrease selected minimums by 1">−1</button><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('min_value', 1)} aria-label="Increase selected minimums by 1">+1</button></div><div><span>Maximum</span><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('max_value', -1)} aria-label="Decrease selected maximums by 1">−1</button><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('max_value', 1)} aria-label="Increase selected maximums by 1">+1</button></div><div><span>Minimum penalty</span><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('min_penalty_weight', -1000)} aria-label="Decrease selected minimum penalties by 1,000">−1,000</button><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('min_penalty_weight', 1000)} aria-label="Increase selected minimum penalties by 1,000">+1,000</button></div><div><span>Maximum penalty</span><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('max_penalty_weight', -1000)} aria-label="Decrease selected maximum penalties by 1,000">−1,000</button><button type="button" disabled={!bulkSelectedContractIds.length} onClick={() => adjustSelectedSettings('max_penalty_weight', 1000)} aria-label="Increase selected maximum penalties by 1,000">+1,000</button></div></div>{bulkAdjustmentNotice && <div className="shared-rule-bulk-notice" role="status">{bulkAdjustmentNotice}</div>}<div className="shared-rule-limit-list">{form.contract_settings.map((setting) => {
         const contract = contracts.find((row) => row.id === setting.contract_id)
         const bulkSelected = bulkSelectedContractIds.includes(setting.contract_id)
         return <div key={setting.contract_id} className={`shared-rule-limit-card${bulkSelected ? ' bulk-selected' : ''}`}><label className="shared-rule-limit-contract-select"><input type="checkbox" checked={bulkSelected} onChange={(event) => setBulkSelectedContractIds((selected) => event.target.checked ? [...selected, setting.contract_id] : selected.filter((id) => id !== setting.contract_id))} /><strong>{contract?.name}</strong></label><div className="shared-rule-contract-limits"><div className="contract-value-penalty-columns"><div className="contract-minmax-stack"><label className="facility-field"><span>Minimum</span><input type="number" min="0" step="1" value={setting.min_value} onChange={(event) => updateSetting(setting.contract_id, { min_value: event.target.value })} /></label><label className="facility-field"><span>Maximum</span><input type="number" min="0" step="1" value={setting.max_value} onChange={(event) => updateSetting(setting.contract_id, { max_value: event.target.value })} /></label></div><div className="contract-minmax-stack"><label className="facility-field"><span>Minimum penalty</span><input type="number" min="0" step="1" value={setting.min_penalty_weight} onChange={(event) => updateSetting(setting.contract_id, { min_penalty_weight: event.target.value })} /></label><label className="facility-field"><span>Maximum penalty</span><input type="number" min="0" step="1" value={setting.max_penalty_weight} onChange={(event) => updateSetting(setting.contract_id, { max_penalty_weight: event.target.value })} /></label></div></div><div className="shared-rule-optional-streak"><div className="shared-rule-optional-heading"><strong>Same shifts in a row</strong><span>Optional</span></div><div className="contract-value-penalty-row"><label className="facility-field"><span>Maximum</span><input type="number" min="1" step="1" value={setting.max_same_shifts_in_row} onChange={(event) => updateSetting(setting.contract_id, { max_same_shifts_in_row: event.target.value })} /></label><label className="facility-field"><span>Maximum penalty</span><input type="number" min="0" step="1" value={setting.max_same_shifts_in_row_penalty_weight} onChange={(event) => updateSetting(setting.contract_id, { max_same_shifts_in_row_penalty_weight: event.target.value })} /></label></div></div><label className="inline-checkbox-field"><span>Spread violations</span><input type="checkbox" checked={setting.spread_violations} onChange={(event) => updateSetting(setting.contract_id, { spread_violations: event.target.checked })} /></label></div></div>
