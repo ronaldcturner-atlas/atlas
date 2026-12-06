@@ -80,6 +80,7 @@ urlpatterns = [
     path("schedule-blocks/<int:block_id>/build/shift-instances/<int:shift_instance_id>/assignments/<int:assignment_id>/", api.schedule_shift_assignment_detail, name="schedule_shift_assignment_detail"),
     path("schedule-blocks/<int:block_id>/requests/", api.schedule_block_requests_list, name="schedule_block_requests_list"),
     path("schedule-blocks/<int:block_id>/requests/context/", api.schedule_block_requests_context, name="schedule_block_requests_context"),
+    path("schedule-blocks/<int:block_id>/requests/blocked-dates/", api.schedule_block_request_blocked_dates, name="schedule_block_request_blocked_dates"),
     path("schedule-blocks/<int:block_id>/request-groups/", api.schedule_block_request_groups, name="schedule_block_request_groups"),
     path("schedule-blocks/<int:block_id>/request-groups/<int:group_id>/", api.schedule_block_request_group_detail, name="schedule_block_request_group_detail"),
     path("schedule-blocks/<int:block_id>/requests/upsert/", api.schedule_block_request_upsert, name="schedule_block_request_upsert"),

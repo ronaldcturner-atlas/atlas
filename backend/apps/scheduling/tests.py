@@ -1560,6 +1560,128 @@ class ScheduleRequestApiTests(TestCase):
         self.assertEqual(admin_response.status_code, 200)
         self.assertEqual(ScheduleRequest.objects.filter(schedule_block=self.block).count(), 2)
 
+    def test_scheduler_can_block_user_request_dates_and_context_exposes_them(self):
+        self.client.force_authenticate(user=self.scheduler_user)
+
+        response = self.client.put(
+            f'/api/schedule-blocks/{self.block.id}/requests/blocked-dates/',
+            data={'dates': ['2026-07-15', '2026-07-12', '2026-07-15']},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['user_request_blocked_dates'], ['2026-07-12', '2026-07-15'])
+        context_response = self.client.get(
+            f'/api/schedule-blocks/{self.block.id}/requests/context/?physician_id={self.physician.id}'
+        )
+        self.assertEqual(context_response.status_code, 200)
+        self.assertEqual(
+            context_response.json()['schedule_block']['user_request_blocked_dates'],
+            ['2026-07-12', '2026-07-15'],
+        )
+
+        clear_response = self.client.put(
+            f'/api/schedule-blocks/{self.block.id}/requests/blocked-dates/',
+            data={'dates': []},
+            format='json',
+        )
+        self.assertEqual(clear_response.status_code, 200)
+        self.block.refresh_from_db()
+        self.assertEqual(self.block.user_request_blocked_dates, [])
+
+    def test_user_request_is_blocked_until_reopened_while_admin_request_remains_allowed(self):
+        self._assign_contract(
+            {
+                'allow_day_off': True,
+                'high_request_limit': '5',
+                'medium_request_limit': '5',
+                'low_request_unlimited': True,
+            }
+        )
+        self.block.user_request_blocked_dates = ['2026-07-12', '2026-07-15']
+        self.block.save(update_fields=['user_request_blocked_dates'])
+
+        user_payload = {
+            'physician_id': self.physician.id,
+            'date': '2026-07-12',
+            'request_scope': 'USER',
+            'request_type': 'DAY_OFF',
+            'weight': 'HIGH',
+            'shift_template_ids': [],
+        }
+        self.client.force_authenticate(user=self.physician_user)
+        user_response = self.client.post(
+            f'/api/schedule-blocks/{self.block.id}/requests/upsert/',
+            data=user_payload,
+            format='json',
+        )
+
+        self.client.force_authenticate(user=self.scheduler_user)
+        admin_response = self.client.post(
+            f'/api/schedule-blocks/{self.block.id}/requests/upsert/',
+            data={**user_payload, 'request_scope': 'ADMIN', 'weight': 'MEDIUM'},
+            format='json',
+        )
+
+        self.assertEqual(user_response.status_code, 400)
+        self.assertIn('blocked', user_response.json()['date'].lower())
+        self.assertEqual(admin_response.status_code, 200)
+        self.assertFalse(ScheduleRequest.objects.filter(request_scope='USER').exists())
+        self.assertTrue(ScheduleRequest.objects.filter(request_scope='ADMIN').exists())
+
+        unblock_response = self.client.put(
+            f'/api/schedule-blocks/{self.block.id}/requests/blocked-dates/',
+            data={'dates': ['2026-07-15']},
+            format='json',
+        )
+        self.assertEqual(unblock_response.status_code, 200)
+        self.assertEqual(unblock_response.json()['user_request_blocked_dates'], ['2026-07-15'])
+
+        self.client.force_authenticate(user=self.physician_user)
+        reopened_response = self.client.post(
+            f'/api/schedule-blocks/{self.block.id}/requests/upsert/',
+            data=user_payload,
+            format='json',
+        )
+        still_blocked_response = self.client.post(
+            f'/api/schedule-blocks/{self.block.id}/requests/upsert/',
+            data={**user_payload, 'date': '2026-07-15'},
+            format='json',
+        )
+        self.assertEqual(reopened_response.status_code, 200)
+        self.assertEqual(still_blocked_response.status_code, 400)
+        self.assertTrue(ScheduleRequest.objects.filter(schedule_block=self.block, request_scope='ADMIN').exists())
+
+    def test_bulk_user_requests_reject_blocked_dates(self):
+        self._assign_contract(
+            {
+                'allow_day_off': True,
+                'high_request_limit': '5',
+                'medium_request_limit': '5',
+                'low_request_unlimited': True,
+            }
+        )
+        self.block.user_request_blocked_dates = ['2026-07-12']
+        self.block.save(update_fields=['user_request_blocked_dates'])
+        self.client.force_authenticate(user=self.physician_user)
+
+        response = self.client.post(
+            f'/api/schedule-blocks/{self.block.id}/requests/bulk/',
+            data={
+                'physician_ids': [self.physician.id],
+                'dates': ['2026-07-11', '2026-07-12'],
+                'request_scope': 'USER',
+                'request_type': 'DAY_OFF',
+                'weight': 'HIGH',
+                'shift_template_ids': [],
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('2026-07-12', response.json()['dates'])
+        self.assertFalse(ScheduleRequest.objects.exists())
+
     def test_fixed_priority_is_not_available_for_user_requests(self):
         self._assign_contract(
             {

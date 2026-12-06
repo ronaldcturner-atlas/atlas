@@ -75,4 +75,21 @@ describe('Schedule Block request overview', () => {
     expect(requestBuilderSource).toContain('request-counter-card-over')
     expect(requestBuilderSource).toContain('Remove ${counter.used - (counter.limit ?? 0)} selected date')
   })
+
+  it('marks scheduler-blocked dates and keeps Admin requests available', () => {
+    expect(requestBuilderSource).toContain('Block / Unblock User Request Dates')
+    expect(requestBuilderSource).toContain('User requests blocked')
+    expect(requestBuilderSource).toContain('Admin requests remain available')
+    expect(requestBuilderSource).toContain("selectedScope === 'USER'")
+    expect(requestBuilderSource).toContain('requests/blocked-dates/')
+    expect(requestBuilderStyles).toContain('.request-day-user-blocked')
+    expect(requestBuilderStyles).toContain('.request-date-blocked-label')
+  })
+
+  it('lets a scheduler review and save removal of blocked dates, including the last one', () => {
+    expect(requestBuilderSource).toContain('current.filter((value) => value !== dateKey)')
+    expect(requestBuilderSource).toContain('Will unblock')
+    expect(requestBuilderSource).toContain('body: JSON.stringify({ dates: blockedDateDraft })')
+    expect(requestBuilderSource).toContain('disabled={isBlockedDateSaving || !hasBlockedDateChanges}')
+  })
 })

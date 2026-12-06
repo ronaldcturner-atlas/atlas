@@ -15,6 +15,7 @@ type ScheduleBlockSummary = {
   start_date: string
   end_date: string
   build_status: BuildStatus
+  user_request_blocked_dates: string[]
 }
 
 type PhysicianChoice = {
@@ -390,6 +391,7 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const [isBulkSaving, setIsBulkSaving] = useState(false)
+  const [isBlockedDateSaving, setIsBlockedDateSaving] = useState(false)
   const [clearingScope, setClearingScope] = useState<RequestScope | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selectedPhysicianId, setSelectedPhysicianId] = useState<number | null>(null)
@@ -426,6 +428,8 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
   const [groupMemberIds, setGroupMemberIds] = useState<number[]>([])
   const [isGroupSaving, setIsGroupSaving] = useState(false)
   const [bulkPreview, setBulkPreview] = useState<BulkPreview | null>(null)
+  const [isManagingBlockedDates, setIsManagingBlockedDates] = useState(false)
+  const [blockedDateDraft, setBlockedDateDraft] = useState<string[]>([])
 
   const canEdit = block.build_status === 'PRE_BUILD' || block.build_status === 'BUILD'
   const isSchedulerMode = Boolean(contextData?.is_scheduler_or_admin && !forceUserView)
@@ -506,6 +510,8 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
     setBulkRecipientTab('USERS')
     setSelectedGroupIds([])
     setBulkPreview(null)
+    setIsManagingBlockedDates(false)
+    setBlockedDateDraft([])
     setSelectedScope('USER')
     setNightsOnly(false)
     fetchContext(forceUserView ? physicianId ?? undefined : undefined)
@@ -728,6 +734,19 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
     return { userRequest, adminRequest }
   }, [requestsByDateAndScope, selectedDate])
 
+  const blockedDateSet = useMemo(
+    () => new Set(contextData?.schedule_block.user_request_blocked_dates ?? []),
+    [contextData?.schedule_block.user_request_blocked_dates],
+  )
+  const blockedDateDraftSet = useMemo(() => new Set(blockedDateDraft), [blockedDateDraft])
+  const hasBlockedDateChanges = blockedDateDraftSet.size !== blockedDateSet.size
+    || blockedDateDraft.some((dateValue) => !blockedDateSet.has(dateValue))
+
+  const selectedUserRequestBlocked = useMemo(() => (
+    selectedScope === 'USER'
+    && individualSelectedDates.some((dateValue) => blockedDateSet.has(dateValue))
+  ), [blockedDateSet, individualSelectedDates, selectedScope])
+
   const availableRequestTypes = useMemo(() => {
     const allowed = new Set(contextData?.request_policy?.allowed_request_types ?? [])
     return REQUEST_TYPES.filter((option) => (
@@ -886,6 +905,11 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
       return
     }
 
+    if (selectedScope === 'USER' && requestType !== 'NONE' && targetDates.some((dateValue) => blockedDateSet.has(dateValue))) {
+      setError('User-submitted requests are blocked on one or more selected dates.')
+      return
+    }
+
     if (requestLimitMessage) {
       setError(requestLimitMessage)
       return
@@ -1032,8 +1056,37 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
     return results
   }
 
+  const saveBlockedDates = async () => {
+    try {
+      setIsBlockedDateSaving(true)
+      setError(null)
+      const response = await fetch(`${API_BASE}/schedule-blocks/${block.id}/requests/blocked-dates/`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ dates: blockedDateDraft }),
+      })
+      if (!response.ok) {
+        const data = await response.json().catch(() => null)
+        throw new Error(getErrorMessage('Unable to save blocked request dates.', data))
+      }
+      await fetchContext(selectedPhysicianId ?? undefined)
+      setIsManagingBlockedDates(false)
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Unable to save blocked request dates.')
+    } finally {
+      setIsBlockedDateSaving(false)
+    }
+  }
+
   const applyPattern = () => {
-    const patternDates = collectPatternDates()
+    const collectedDates = collectPatternDates()
+    const patternDates = bulkScope === 'USER'
+      ? collectedDates.filter((dateValue) => !blockedDateSet.has(dateValue))
+      : collectedDates
+    if (patternDates.length !== collectedDates.length) {
+      setError('Blocked dates were excluded because User requests cannot be submitted on those dates.')
+    }
     if (patternMode === 'SELECTED') {
       setBulkSelectedDates((current) => Array.from(new Set([...current, ...patternDates])).sort())
       setBulkPendingDates([])
@@ -1044,6 +1097,10 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
 
   const toggleBulkDate = (dateValue: string) => {
     if (!isDateWithinBlock(dateValue, block.start_date, block.end_date)) {
+      return
+    }
+    if (bulkScope === 'USER' && blockedDateSet.has(dateValue)) {
+      setError('User-submitted requests are blocked on this date.')
       return
     }
     setBulkSelectedDates((current) => {
@@ -1397,7 +1454,22 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
           )}
         </div>
 
-        <div className="request-builder-month-nav">
+        <div className="request-builder-calendar-tools">
+          {isSchedulerMode && (
+            <button
+              type="button"
+              className={`request-blocked-date-mode-button ${isManagingBlockedDates ? 'active' : ''}`}
+              disabled={!canEdit || isBlockedDateSaving}
+              aria-expanded={isManagingBlockedDates}
+              onClick={() => {
+                setBlockedDateDraft([...blockedDateSet])
+                setIsManagingBlockedDates(!isManagingBlockedDates)
+              }}
+            >
+              {isManagingBlockedDates ? 'Cancel' : 'Block / Unblock User Request Dates'}
+            </button>
+          )}
+          <div className="request-builder-month-nav">
           <button
             type="button"
             onClick={() => setVisibleMonth((current) => new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth() - 1, 1)))}
@@ -1413,8 +1485,24 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
           >
             Next
           </button>
+          </div>
         </div>
       </div>
+
+      {isManagingBlockedDates && (
+        <div className="request-blocked-date-controls">
+          <div>
+            <strong>Manage Blocked Request Dates</strong>
+            <span>Click a blocked date to reopen it, or an open date to block it. Admin requests remain available.</span>
+          </div>
+          <div>
+            <span>{blockedDateDraft.length} blocked</span>
+            <button type="button" onClick={() => void saveBlockedDates()} disabled={isBlockedDateSaving || !hasBlockedDateChanges}>
+              {isBlockedDateSaving ? 'Saving…' : 'Save Blocked Dates'}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="request-builder-layout">
         <section className="request-builder-calendar">
@@ -1438,6 +1526,9 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
                 calendarRequestView === 'INDIVIDUAL'
                 && individualSelectedDates.includes(dateKey)
               )
+              const wasBlocked = blockedDateSet.has(dateKey)
+              const isUserRequestBlocked = isManagingBlockedDates ? blockedDateDraftSet.has(dateKey) : wasBlocked
+              const willUnblock = isManagingBlockedDates && wasBlocked && !isUserRequestBlocked
 
               if (cell.key.startsWith('empty-leading-')) {
                 return <div key={cell.key} className="request-day-cell request-day-cell-empty" />
@@ -1447,8 +1538,30 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
                 <button
                   type="button"
                   key={cell.key}
-                  className={`request-day-cell ${isSelected ? 'request-day-selected' : ''} ${isBulkPending ? 'request-day-bulk-pending' : ''} ${isIndividualPending ? 'request-day-multi-selected' : ''}`}
+                  className={`request-day-cell ${!isManagingBlockedDates && isSelected ? 'request-day-selected' : ''} ${!isManagingBlockedDates && isBulkPending ? 'request-day-bulk-pending' : ''} ${!isManagingBlockedDates && isIndividualPending ? 'request-day-multi-selected' : ''} ${isUserRequestBlocked ? 'request-day-user-blocked' : ''} ${isManagingBlockedDates && isUserRequestBlocked ? 'request-day-blocked-draft' : ''}`}
+                  aria-pressed={isManagingBlockedDates ? isUserRequestBlocked : undefined}
+                  disabled={isManagingBlockedDates && isBlockedDateSaving}
                   onClick={() => {
+                    if (isManagingBlockedDates) {
+                      setBlockedDateDraft((current) => (
+                        current.includes(dateKey)
+                          ? current.filter((value) => value !== dateKey)
+                          : [...current, dateKey].sort()
+                      ))
+                      return
+                    }
+                    if (
+                      isUserRequestBlocked
+                      && (
+                        (calendarRequestView === 'INDIVIDUAL' && selectedScope === 'USER')
+                        || (calendarRequestView === 'BULK' && bulkScope === 'USER')
+                      )
+                    ) {
+                      setSelectedDate(dateKey)
+                      setIndividualSelectedDates([dateKey])
+                      setBulkPendingDates((current) => current.filter((value) => value !== dateKey))
+                      return
+                    }
                     if (
                       isSchedulerMode
                       && calendarRequestView === 'BULK'
@@ -1483,7 +1596,9 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
                       <span className="request-day-counts">U: {requestCounts.USER}, A: {requestCounts.ADMIN}</span>
                     )}
                   </div>
-                  {(isBulkPending || isIndividualPending) && <span className="bulk-date-selection-indicator">Selected</span>}
+                  {!isManagingBlockedDates && (isBulkPending || isIndividualPending) && <span className="bulk-date-selection-indicator">Selected</span>}
+                  {isUserRequestBlocked && <span className="request-date-blocked-label">User requests blocked</span>}
+                  {willUnblock && <span className="bulk-date-selection-indicator">Will unblock</span>}
                   {dateRequests.map((item) => (
                     <RequestCalendarChip key={item.id} item={item} />
                   ))}
@@ -1493,7 +1608,7 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
           </div>
         </section>
 
-        <section className="request-editor">
+        <section className="request-editor" hidden={isManagingBlockedDates}>
           <h3>
             {individualSelectedDates.length > 1
               ? `${individualSelectedDates.length} dates selected`
@@ -1553,6 +1668,12 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
 
           {!isSchedulerMode && individualSelectedDates.length === 1 && existingForSelectedDate.userRequest && (
             <div className="request-existing-note">Your existing request for this date is loaded below.</div>
+          )}
+
+          {selectedUserRequestBlocked && (
+            <div className="request-blocked-date-warning">
+              User requests are blocked on this date. Existing User requests may be removed, but no new User request can be saved. Admin requests are unaffected.
+            </div>
           )}
 
           <label className="facility-field">
@@ -1655,7 +1776,7 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
           {requestLimitMessage && <div className="facilities-error">{requestLimitMessage}</div>}
 
           <div className="request-editor-actions">
-            <button type="button" onClick={saveRequest} disabled={!canEdit || isSaving || Boolean(requestLimitMessage) || fixedRequestIsReadOnly || individualSelectedDates.length === 0}>
+            <button type="button" onClick={saveRequest} disabled={!canEdit || isSaving || Boolean(requestLimitMessage) || fixedRequestIsReadOnly || individualSelectedDates.length === 0 || (selectedUserRequestBlocked && requestType !== 'NONE')}>
               {isSaving
                 ? 'Saving...'
                 : individualSelectedDates.length > 1
@@ -1666,7 +1787,7 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
         </section>
       </div>
 
-      {isSchedulerMode && (
+      {isSchedulerMode && !isManagingBlockedDates && (
         <section className="request-bulk-panel">
           <div className="request-bulk-header">
             <h3>Bulk Requests</h3>

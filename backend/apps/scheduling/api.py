@@ -3777,6 +3777,19 @@ def _parse_request_date(raw_value):
         return None
 
 
+def _user_request_blocked_dates(block):
+    dates = set()
+    for raw_value in block.user_request_blocked_dates or []:
+        parsed_date = _parse_request_date(raw_value)
+        if parsed_date and block.start_date <= parsed_date <= block.end_date:
+            dates.add(parsed_date)
+    return dates
+
+
+def _user_request_date_is_blocked(block, request_date):
+    return request_date in _user_request_blocked_dates(block)
+
+
 def _domain_has_memberships(domain):
     return bool(domain and DomainMembership.objects.filter(domain=domain).exists())
 
@@ -4549,6 +4562,46 @@ def schedule_block_requests_context(request, block_id):
     )
 
 
+@api_view(['PUT'])
+@authentication_classes([CsrfProtectedSessionAuthentication])
+@permission_classes([IsAuthenticated])
+def schedule_block_request_blocked_dates(request, block_id):
+    block = get_object_or_404(ScheduleBlock, id=block_id)
+    if not _can_manage_requests(request.user, block.domain):
+        return Response(
+            {'detail': 'Schedule request administration permission is required for this Domain.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    if not _editable_request_status(block):
+        return Response(
+            {'detail': 'Blocked request dates can only be changed for PRE_BUILD or BUILD Schedule Blocks.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    raw_dates = request.data.get('dates')
+    if not isinstance(raw_dates, list):
+        return Response({'dates': 'dates must be an array.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    parsed_dates = set()
+    for raw_date in raw_dates:
+        parsed_date = _parse_request_date(raw_date)
+        if not parsed_date:
+            return Response(
+                {'dates': 'All dates must be in YYYY-MM-DD format.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if parsed_date < block.start_date or parsed_date > block.end_date:
+            return Response(
+                {'dates': 'All blocked dates must be within the selected Schedule Block range.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        parsed_dates.add(parsed_date)
+
+    block.user_request_blocked_dates = [value.isoformat() for value in sorted(parsed_dates)]
+    block.save(update_fields=['user_request_blocked_dates', 'updated_at'])
+    return Response({'user_request_blocked_dates': block.user_request_blocked_dates})
+
+
 @api_view(['POST'])
 @authentication_classes([CsrfProtectedSessionAuthentication])
 @permission_classes([IsAuthenticated])
@@ -4637,6 +4690,15 @@ def schedule_block_request_upsert(request, block_id):
         if deleted:
             _mark_request_block_scores_stale(block)
         return Response({'deleted': bool(deleted)})
+
+    if (
+        request_scope == ScheduleRequest.RequestScope.USER
+        and _user_request_date_is_blocked(block, parsed_date)
+    ):
+        return Response(
+            {'date': 'User-submitted requests are blocked on this date.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     if not can_manage and request_type not in policy['allowed_request_types']:
         return Response(
@@ -5030,6 +5092,15 @@ def schedule_block_bulk_requests(request, block_id):
         parsed_dates.append(parsed_date)
 
     parsed_dates = sorted(set(parsed_dates))
+
+    if request_scope == ScheduleRequest.RequestScope.USER:
+        blocked_dates = _user_request_blocked_dates(block).intersection(parsed_dates)
+        if blocked_dates:
+            blocked_labels = ', '.join(value.isoformat() for value in sorted(blocked_dates))
+            return Response(
+                {'dates': f'User-submitted requests are blocked on: {blocked_labels}.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     if (
         not can_manage_fixed

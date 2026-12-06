@@ -183,6 +183,9 @@ class ScheduleBlock(models.Model):
     end_date = models.DateField()
     request_open_datetime = models.DateTimeField()
     request_close_datetime = models.DateTimeField()
+    # Dates on which clinicians may not submit USER-scoped requests. Scheduler
+    # ADMIN requests remain available on these dates.
+    user_request_blocked_dates = models.JSONField(default=list, blank=True)
     build_status = models.CharField(
         max_length=20,
         choices=BuildStatus.choices,
