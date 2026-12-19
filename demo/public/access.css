@@ -11,7 +11,6 @@ body.schedule-light-theme { color: #172d48; background: #f4f7fb; --accent: #215d
 .login-card #intro { margin: 0 0 22px; font-size: 15px; }
 .login-card #disclosure { font-size: 14px; }
 .login-card #disclosure p, .login-card #status { margin: 0; }
-.login-card #disclosure p + p { margin-top: 10px; }
 .login-card #status.login-error { color: #a21b21; }
 .contact { display: flex; gap: 10px; margin-top: 14px; line-height: 1.5; font-weight: 500; }
 .contact input { width: 17px; height: 17px; flex-shrink: 0; margin: 2px 0; }
