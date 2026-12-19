@@ -68,6 +68,9 @@ const desktop = [
 const screenshots = [...mobile, ...desktop]
 
 export default function LandingPage() {
+  const demoURL = import.meta.env.DEV && ['localhost', '127.0.0.1'].includes(window.location.hostname)
+    ? '/demo'
+    : import.meta.env.VITE_PUBLIC_DEMO === 'enabled' ? 'https://demo.atlasscheduling.com/' : ''
   const location = useLocation()
   const dialog = useRef<HTMLDialogElement>(null)
   const [index, setIndex] = useState(0)
@@ -122,6 +125,12 @@ export default function LandingPage() {
             <img src="/icons/atlas-192.png" alt="" width="58" height="58" />
             <h1>ATLAS <span>Physician Scheduling</span></h1>
           </div>
+          {demoURL && (
+            <a className="landing-demo" href={demoURL} referrerPolicy="no-referrer">
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M3 1.5v13L14 8z" /></svg>
+              Demo
+            </a>
+          )}
           <Login />
         </div>
       </header>

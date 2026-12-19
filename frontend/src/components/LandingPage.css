@@ -47,7 +47,7 @@
   margin-top: 3px;
 }
 
-.member-login button {
+.landing-demo, .member-login button {
   display: inline-flex;
   justify-content: center;
   align-items: center;
@@ -64,6 +64,8 @@
   text-decoration: none;
   cursor: pointer;
 }
+
+.landing-demo:hover { border-color: #818cf8; background: #e0e7ff; }
 
 .member-login {
   display: grid;
@@ -289,6 +291,7 @@ body:has(.demo-viewer[open]) {
   .landing-brand img { width: 44px; height: 44px; }
   .landing-brand h1 { font-size: 19px; }
   .landing-brand h1 span { font-size: 12px; }
+  .landing-demo { margin-left: auto; min-height: 44px; padding-inline: 12px; }
   .member-login { width: 100%; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 7px; }
   .member-login input, .member-login button { min-height: 42px; font-size: 16px; }
   .member-login button { padding-inline: 12px; }

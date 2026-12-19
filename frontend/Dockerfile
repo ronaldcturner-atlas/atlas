@@ -12,6 +12,7 @@ CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
 FROM dependencies AS build
 
 COPY . .
+ARG VITE_PUBLIC_DEMO=enabled
 RUN npm run build
 
 FROM caddy:2-alpine
