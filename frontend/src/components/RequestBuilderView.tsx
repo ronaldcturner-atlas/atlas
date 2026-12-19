@@ -1129,6 +1129,13 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
       setError('A request group must have at least one member.')
       return
     }
+    const revision = editingGroupId === null
+      ? undefined
+      : contextData?.request_groups.find((group) => group.id === editingGroupId)?.revision
+    if (editingGroupId !== null && revision == null) {
+      setError('This request group is no longer available. Refresh and try again.')
+      return
+    }
     try {
       setIsGroupSaving(true)
       setError(null)
@@ -1143,9 +1150,7 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
           body: JSON.stringify({
             name: groupName,
             physician_ids: groupMemberIds,
-            revision: editingGroupId === null
-              ? undefined
-              : contextData.request_groups.find((group) => group.id === editingGroupId)?.revision,
+            revision,
           }),
         },
       )

@@ -13,7 +13,6 @@ type Domain = {
   organization_name: string
   name: string
   active: boolean
-  manual_assignment_only: boolean
 }
 
 type Facility = {
@@ -60,6 +59,7 @@ type ContractRecord = {
   organization_name: string
   name: string
   active: boolean
+  manual_assignment_only: boolean
   facility_ids: number[]
   facility_settings: FacilitySettings
   workload_settings: WorkloadSettings

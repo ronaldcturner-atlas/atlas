@@ -616,7 +616,8 @@ function isCompletedOptimizerRun(run: OptimizerRun) {
 }
 
 function isTimedOutOptimizerRun(run: OptimizerRun) {
-  return Boolean(run.optimizer_summary?.timed_out || run.optimizer_debug?.timed_out)
+  const debug = run.optimizer_debug
+  return Boolean(run.optimizer_summary?.timed_out || (typeof debug === 'object' && debug?.timed_out))
 }
 
 function optimizerRunStatusLabel(run: OptimizerRun) {
@@ -692,7 +693,7 @@ function contractWorkloadRuleLabel(adjustment: WorkloadContractAdjustment) {
   return adjustment.contract_rules.map((rule) => {
     const minimum = rule.minimum === null ? 'No min' : rule.minimum.toFixed(1)
     const maximum = rule.maximum === null ? 'No max' : rule.maximum.toFixed(1)
-    return `${minimum}–${maximum} ${rule.units.toLowerCase()}/${rule.period_type.replaceAll('_', ' ').toLowerCase()}`
+    return `${minimum}–${maximum} ${rule.units.toLowerCase()}/${rule.period_type.replace(/_/g, ' ').toLowerCase()}`
   }).join('; ') || 'No contract hour rule'
 }
 
@@ -759,7 +760,7 @@ function formatElapsedTime(totalSeconds: number) {
   return hours > 0 ? `${hours}:${minuteSeconds}` : minuteSeconds
 }
 
-function workloadRangeLabel(range: OptimizerSummary['workload_summary'][number]['effective_workload_range']) {
+function workloadRangeLabel(range: NonNullable<OptimizerSummary['workload_summary']>[number]['effective_workload_range']) {
   if (!range) {
     return 'No workload range'
   }
@@ -1032,7 +1033,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
     if (!optimizerSummary) {
       return ''
     }
-    const breakdown = optimizerSummary.score_breakdown ?? {}
+    const breakdown = optimizerSummary.score_breakdown
     const debug = typeof optimizerSummary.debug === 'string' ? {} : optimizerSummary.debug ?? {}
     const rows = [
       ['run id', optimizerSummary.optimizer_run_id ?? selectedOptimizerRunId ?? ''],
@@ -1041,13 +1042,13 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
       ['final penalty', optimizerSummary.final_score ?? optimizerSummary.total_score],
       ['iterations', optimizerSummary.iterations_run ?? (optimizerSummary.optimizer_engine === 'V3' ? '' : 0)],
       ['runtime seconds', optimizerSummary.runtime_seconds ?? debug.runtime_seconds ?? ''],
-      ['request score', breakdown.request_score ?? 0],
-      ['workload score', breakdown.workload_score ?? 0],
-      ['night score', breakdown.night_score ?? 0],
-      ['same shift score', breakdown.same_shift_score ?? 0],
-      ['shift rule score', breakdown.shift_rule_score ?? 0],
-      ['coverage score', breakdown.coverage_score ?? 0],
-      ['rest / overlap score', `${breakdown.rest_score ?? 0} / ${breakdown.overlap_score ?? 0}`],
+      ['request score', breakdown?.request_score ?? 0],
+      ['workload score', breakdown?.workload_score ?? 0],
+      ['night score', breakdown?.night_score ?? 0],
+      ['same shift score', breakdown?.same_shift_score ?? 0],
+      ['shift rule score', breakdown?.shift_rule_score ?? 0],
+      ['coverage score', breakdown?.coverage_score ?? 0],
+      ['rest / overlap score', `${breakdown?.rest_score ?? 0} / ${breakdown?.overlap_score ?? 0}`],
       ['unfilled shifts', optimizerSummary.unfilled_shift_count],
       ['assignments made', optimizerSummary.assignments_made],
       ['timed out', optimizerSummary.timed_out ?? debug.timed_out ?? false],
@@ -1154,6 +1155,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
         && nextContext.selected_version
         && !nextContext.schedule_block.published_at
       ) {
+        const feasibilityVersionId = nextContext.selected_version.id
         const feasibilityParams = new URLSearchParams()
         if (returnedRunId) {
           feasibilityParams.set('optimizer_run_id', String(returnedRunId))
@@ -1162,13 +1164,13 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
           ? `?${feasibilityParams.toString()}`
           : ''
         void fetch(
-          `${API_BASE}/schedule-versions/${nextContext.selected_version.id}/workload-feasibility/${feasibilityQuery}`,
+          `${API_BASE}/schedule-versions/${feasibilityVersionId}/workload-feasibility/${feasibilityQuery}`,
           { credentials: 'include' },
         ).then(async (response) => {
           const data = await response.json().catch(() => null)
           if (!response.ok) throw new Error(apiError(data, 'Unable to refresh workload feasibility.'))
           setContext((current) => (
-            current?.selected_version?.id === nextContext.selected_version?.id
+            current?.selected_version?.id === feasibilityVersionId
             && (current.selected_optimizer_run?.id ?? null) === returnedRunId
               ? { ...current, workload_feasibility: data }
               : current
@@ -1777,7 +1779,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
         const runLabel = matchingRun
           ? `Run ${matchingRun.run_number}`
           : `Run record ${row.id}`
-        return `${runLabel}: ${row.reason.replaceAll('_', ' ')}`
+        return `${runLabel}: ${row.reason.replace(/_/g, ' ')}`
       }).join('; ')
       setNotice(
         skippedRows.length
@@ -3192,7 +3194,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
               {!context.workload_feasibility.fte_adjustment_preview.can_preview && (
                 <small>{context.workload_feasibility.fte_adjustment_preview.reason}</small>
               )}
-              {context.workload_feasibility.fte_adjustment_preview.can_preview && (
+              {context.workload_feasibility.fte_adjustment_preview.can_preview && selectedVersionId != null && (
                 <div>
                   <p>
                     The Block Hours ranges require at least{' '}
@@ -3201,7 +3203,7 @@ export default function ScheduleBuildWorkspace({ blockId, onBack }: Props) {
                   </p>
                   <Link
                     className="primary-action workload-review-link"
-                    to={`/schedule-blocks/${blockId}/users?workload_version_id=${context.selected_version.id}${selectedOptimizerRunId ? `&optimizer_run_id=${selectedOptimizerRunId}` : ''}`}
+                    to={`/schedule-blocks/${blockId}/users?workload_version_id=${selectedVersionId}${selectedOptimizerRunId ? `&optimizer_run_id=${selectedOptimizerRunId}` : ''}`}
                   >
                     Review in Block Hours
                   </Link>

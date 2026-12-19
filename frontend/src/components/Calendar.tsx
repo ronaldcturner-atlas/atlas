@@ -654,7 +654,10 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
     ) {
       return
     }
-    if (!showAvailableShifts && !isGroupSchedule && !selectedPhysicianSet.has(apiShift.physician)) {
+    if (
+      !showAvailableShifts && !isGroupSchedule
+      && (apiShift.physician == null || !selectedPhysicianSet.has(apiShift.physician))
+    ) {
       return
     }
     const startDate = parseDateTime(apiShift.date, apiShift.start_time)
@@ -751,8 +754,8 @@ export default function Calendar({ shiftsRefreshToken, forceUserView = false }: 
     else if (day.date < todayStart) classes.push('day-cell-past')
     return classes.join(' ')
   }
-  const myAssignments = domainVisibleShifts.filter((shift) => (
-    shift.physician === myPhysicianId
+  const myAssignments = domainVisibleShifts.filter((shift): shift is APIShift & { id: number } => (
+    myPhysicianId != null && shift.physician === myPhysicianId && shift.id != null
     && !shiftHasStarted(shift.start_datetime, requestWindowNow)
   ))
   const { pendingCount: pendingTradeCount, hasUnseenIncoming } = tradeRequestAttention(trades, myPhysicianId)

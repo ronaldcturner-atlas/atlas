@@ -73,13 +73,13 @@ function titleCase(value: string) {
 }
 
 function ruleField(rule: RuleRow) {
-  return rule.path.split('.').at(-1) || ''
+  return rule.path.split('.').pop() || ''
 }
 
 function ruleGroup(rule: RuleRow) {
   const parts = rule.path.split('.')
-  const field = parts.at(-1) || ''
-  const parentPath = parts.slice(0, -1).join('.')
+  const field = parts.pop() || ''
+  const parentPath = parts.join('.')
   if (parentPath.includes('.period_rules.')) {
     return { key: `${parentPath}.range`, title: rule.label.split(' · ')[0] || 'Period Rule' }
   }

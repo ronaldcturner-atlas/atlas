@@ -6,6 +6,7 @@ import { API_BASE } from '../api'
 type Contract = { id: number; domain: number; domain_name: string; region: number; region_name: string; name: string; active: boolean; facility_ids: number[] }
 type Domain = { id: number; name: string; region: number; region_name: string }
 type ShiftTemplate = { id: number; domain: number; region: number; facility: number; name: string; facility_name: string; active: boolean }
+type ShiftTemplateRow = Omit<ShiftTemplate, 'active'> & { active: boolean | 0 | 1 }
 type ContractSetting = { id: number; name: string; active: boolean; enabled: boolean; min_value: string; max_value: string; min_penalty_weight: string; max_penalty_weight: string; max_same_shifts_in_row: string; max_same_shifts_in_row_penalty_weight: string; spread_violations: boolean }
 type SharedRule = {
   id: number; domain: number; domain_name: string; region: number; region_name: string; name: string; active: boolean
@@ -131,7 +132,12 @@ export default function SharedRulesView({ onShowContracts, onShowSharedRules, on
       setDomainRows(loadedDomains)
       const availableRegions = Array.from(new Set((loadedDomains as Domain[]).map((domain) => domain.region)))
       setRegionFilter((current) => availableRegions.includes(Number(current)) ? current : String(availableRegions[0] ?? ''))
-      setTemplates(templateRows.map((template: ShiftTemplate) => ({ ...template, id: Number(template.id), facility: Number(template.facility), active: template.active === true || template.active === 1 })))
+      setTemplates(templateRows.map((template: ShiftTemplateRow) => ({
+        ...template,
+        id: Number(template.id),
+        facility: Number(template.facility),
+        active: template.active === true || template.active === 1,
+      })))
       await loadRules()
     } catch (loadError) { setError(loadError instanceof Error ? loadError.message : 'Unable to load Shared Rules.') }
     finally { setLoading(false) }
