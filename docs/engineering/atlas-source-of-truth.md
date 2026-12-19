@@ -560,7 +560,9 @@ Anyone who can verify their email may sign in as a guest for the public Demo, in
 
 Demo Leads keeps one record per verified email address, ignoring capitalization and surrounding spaces. Each successful guest verification adds one visit and updates the last visit time while preserving the first visit time. Page loads, code requests, failed verifications and owner sign-ins do not count as visits.
 
-**Demo Leads** at `/leads` on the Demo host requires a separate owner code sent only to the single designated address. Visitor sessions and all Atlas roles have no lead access. The owner can search, export matching records as CSV and delete individual leads after confirmation. The current backup procedure is a manual CSV export with the search cleared. There is no scheduled Demo Leads backup. See [Demo operations](demo.md) for isolation checks and release prerequisites.
+**Demo Leads** at `/leads` on the Demo host requires a separate owner code sent only to the single designated address. Visitor sessions and all Atlas roles have no lead access. The owner can search, export matching records as CSV and delete individual leads after confirmation.
+
+The owner's enrolled Windows PC can request a separate, signed, read-only export of the six Demo Leads fields. The daily task runs at 8 a.m. Eastern when the PC and desktop app are available. It updates the owner's private Google Sheet by verified email and preserves rows absent from the latest export for owner review. It has no access to sign-in records or the scheduling database. Manual, dated CSV exports remain the backup procedure. See [Demo operations](demo.md) for isolation checks and release prerequisites.
 
 Successful login, including completion of a required first-login password change, opens the Schedule calendar rather than an administrative directory. Navigation and actions are then limited by the user's Domain permissions and Scheduler/User view.
 

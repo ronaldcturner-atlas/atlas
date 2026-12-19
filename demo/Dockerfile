@@ -14,7 +14,7 @@ FROM node:24-alpine AS service
 WORKDIR /app/demo
 COPY demo/package.json demo/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
-COPY demo/app.mjs demo/store.mjs demo/config.mjs demo/server.mjs demo/schema.sql ./
+COPY demo/app.mjs demo/store.mjs demo/config.mjs demo/server.mjs demo/sheet-reader.mjs demo/schema.sql ./
 COPY demo/public ./public/
 COPY --from=browser /app/demo/dist ./dist/
 USER node

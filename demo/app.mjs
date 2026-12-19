@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { makeStore, normalize, pageSize, lifetime } from './store.mjs'
+import { sheetPath } from './sheet-reader.mjs'
 
 export const origin = 'https://demo.atlasscheduling.com'
 const cookies = { owner: '__Host-demo-owner', visitor: '__Host-demo-visitor' }
@@ -68,7 +69,7 @@ async function parse(req) {
   }
 }
 
-export function application({ db, key, ownerDigest, send, pages }) {
+export function application({ db, key, ownerDigest, send, pages, sheet }) {
   const store = send ? makeStore({ db, key, ownerDigest, send }) : null
 
   return async (req, res) => {
@@ -102,6 +103,10 @@ export function application({ db, key, ownerDigest, send, pages }) {
           req.headers['content-type']?.split(';')[0] !== 'application/json') return json(403)
       const input = await parse(req)
       if (!input) return json(400)
+      if (route === sheetPath && sheet) {
+        const result = await sheet(input)
+        return result ? json(200, result) : json(401)
+      }
       const auth = /^\/auth\/(visitor|owner)\/(send|verify|exit|check)$/.exec(route)
       if (auth) {
         const [, scope, action] = auth
