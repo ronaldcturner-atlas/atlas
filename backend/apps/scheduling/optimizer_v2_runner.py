@@ -28,6 +28,7 @@ from .models import (
 from .optimizer import (
     _eligibility_map,
     _minimum_rest_hours,
+    _night_violation_report,
     _score_schedule,
     build_violation_report,
 )
@@ -442,8 +443,8 @@ def _configuration_changed_since_launch(schedule_version, launch_snapshot):
     )
 
 
-def _score_from_frozen_kernel_context(runtime_cache, state):
-    """Authoritatively score a result with the inputs frozen at run start."""
+def _report_from_frozen_kernel_context(runtime_cache, state):
+    """Score and count violations against the same inputs frozen at launch."""
     database_inputs = runtime_cache['database_inputs']
     domain_setup = runtime_cache['domain_setup']
     rules = runtime_cache['rules_and_requests']
@@ -453,7 +454,7 @@ def _score_from_frozen_kernel_context(runtime_cache, state):
         row.physician_id: _minimum_rest_hours(contracts[row.physician_id])
         for row in contract_assignments
     }
-    return _score_schedule(
+    scoring = _score_schedule(
         database_inputs['instances'],
         domain_setup['physicians'],
         state,
@@ -463,6 +464,25 @@ def _score_from_frozen_kernel_context(runtime_cache, state):
         _eligibility_map(contract_assignments),
         minimum_rest,
     )
+    # Match build_violation_report without reloading changed contracts or
+    # requests. Manual-only users are excluded from individual night rules.
+    manual_only = domain_setup['manual_only_ids']
+    night_report = _night_violation_report(
+        database_inputs['instances'],
+        [p for p in domain_setup['physicians'] if p.id not in manual_only],
+        state,
+        {pid: contract for pid, contract in contracts.items() if pid not in manual_only},
+    )
+    return {
+        'total_score': scoring['score'],
+        'score_breakdown': {key: float(value) for key, value in scoring['breakdown'].items()},
+        'request_violations_summary': {
+            'violations': scoring['request_violations'],
+            'rewards': 0,
+        },
+        'same_shift_violations_count': len(scoring['same_shift_violations']),
+        'night_violations_count': night_report['night_violations_count'],
+    }
 
 
 def _materialize_original_published_snapshot(
@@ -969,14 +989,10 @@ def optimize_schedule_version_v2(
         ScheduleShiftAssignment.objects.filter(optimizer_run=optimizer_run).delete()
         ScheduleShiftAssignment.objects.bulk_create(rows, batch_size=1000)
         if configuration_changed_during_run and frozen_kernel_context:
-            frozen_scoring = _score_from_frozen_kernel_context(
+            report = _report_from_frozen_kernel_context(
                 frozen_kernel_context,
                 state,
             )
-            report = {
-                'total_score': frozen_scoring['score'],
-                'score_breakdown': frozen_scoring['breakdown'],
-            }
         else:
             report = build_violation_report(
                 schedule_version,
@@ -1059,16 +1075,9 @@ def optimize_schedule_version_v2(
             'completion_score': float(final_score),
             'completion_score_breakdown': report['score_breakdown'],
             'completion_scoring_revision': optimizer_run.scoring_revision,
-            'request_violations_summary': report.get(
-                'request_violations_summary',
-                {'violations': 0, 'rewards': 0},
-            ),
-            'same_shift_violations_count': report.get(
-                'same_shift_violations_count', 0,
-            ),
-            'night_violations_count': report.get(
-                'night_violations_count', 0,
-            ),
+            'request_violations_summary': report['request_violations_summary'],
+            'same_shift_violations_count': report['same_shift_violations_count'],
+            'night_violations_count': report['night_violations_count'],
             'v2_search': _compact_search_summary(search_result),
             'completed_against_launch_snapshot': bool(
                 configuration_changed_during_run

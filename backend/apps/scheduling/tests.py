@@ -7847,6 +7847,70 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
             [(instance.id, physician.id)],
         )
 
+    def test_atlas_v2_saves_violation_counts_from_launch_rules_after_configuration_change(self):
+        from .optimizer import build_violation_report
+        from .optimizer_v2_runner import optimize_schedule_version_v2
+
+        version = self._create_build_version()
+        physician = self._create_assignment_physician('snapshot@example.com', 'Snapshot User', [self.facility])
+        contract = ContractUserAssignment.objects.get(physician=physician).contract
+        contract.workload_settings = {
+            'max_same_shifts_in_row': '1', 'max_same_shifts_in_row_penalty_weight': '1500',
+        }
+        contract.night_settings = {
+            'max_consecutive_night_shifts': '1', 'max_consecutive_night_shifts_penalty_weight': '1200',
+        }
+        contract.request_settings = {'weight_high': '10000'}
+        contract.save()
+        request = ScheduleRequest.objects.create(
+            schedule_block=self.block, physician=physician, date=self.block.start_date,
+            request_type='DAY_OFF', weight='HIGH',
+        )
+        source = OptimizerRun.objects.create(
+            schedule_version=version, run_number=1, status=OptimizerRun.Status.COMPLETED,
+            final_score=0, is_active=True,
+        )
+        for day in (self.block.start_date, self.block.end_date):
+            ScheduleShiftAssignment.objects.create(
+                shift_instance=self._create_shift_instance(version, self.overnight_template, day),
+                physician=physician, optimizer_run=source, assignment_source='OPTIMIZER',
+            )
+        before = build_violation_report(version, source)
+        self.assertEqual(before['request_violations_summary']['violations'], 1)
+        self.assertEqual(before['same_shift_violations_count'], 1)
+        self.assertEqual(before['night_violations_count'], 1)
+        run = OptimizerRun.objects.create(
+            schedule_version=version, run_number=2, status=OptimizerRun.Status.RUNNING,
+            start_mode=OptimizerRun.StartMode.CURRENT_SCHEDULE, started_from_run=source,
+            run_kind='OPTIMIZER_V2_TEST', max_runtime_seconds=60,
+        )
+
+        def change_rules_before_save(command, **options):
+            # Run one real kernel pass. Only the launch settings can explain
+            # the penalty after a scheduler edits the rules before the save.
+            options['max_transitions'] = 0
+            call_command(command, **options)
+            Contract.objects.filter(pk=contract.pk).update(workload_settings={}, night_settings={})
+            ScheduleRequest.objects.filter(pk=request.pk).update(request_type='DAY_ON')
+
+        with patch('apps.scheduling.optimizer_v2_runner.call_command', side_effect=change_rules_before_save):
+            optimize_schedule_version_v2(
+                version, optimizer_run=run, source_run=source, created_by=self.scheduler_user,
+            )
+        run.refresh_from_db()
+        self.assertEqual(run.status, OptimizerRun.Status.COMPLETED)
+        self.assertTrue(run.score_is_stale)
+        self.assertTrue(run.optimizer_summary['completed_against_launch_snapshot'])
+        self.assertEqual(run.score_breakdown, before['score_breakdown'])
+        self.assertEqual(run.completion_score_breakdown, before['score_breakdown'])
+        self.assertEqual(run.final_score, before['total_score'])
+        for key in ('request_violations_summary', 'same_shift_violations_count', 'night_violations_count'):
+            self.assertEqual(run.optimizer_summary[key], before[key])
+        current = build_violation_report(version, run)
+        self.assertEqual(current['request_violations_summary']['violations'], 0)
+        self.assertEqual(current['same_shift_violations_count'], 0)
+        self.assertEqual(current['night_violations_count'], 0)
+
     def test_atlas_v2_search_failure_persists_replay_diagnostics(self):
         from apps.scheduling.optimizer_v2_runner import (
             optimize_schedule_version_v2_test,
