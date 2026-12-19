@@ -1,0 +1,325 @@
+.atlas-landing {
+  background: white;
+  color: #102e48;
+  min-height: 100vh;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.atlas-landing :is(h1, h2, h3, p, figure) {
+  margin: 0;
+}
+
+.demo-width {
+  width: min(1120px, 90%);
+  margin: 0 auto;
+}
+
+.demo-bar, .demo-heading, .demo-tools {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.demo-bar {
+  padding: 10px 0;
+}
+
+.landing-brand {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+}
+
+.landing-brand h1 {
+  font-size: 23px;
+  font-weight: 750;
+  line-height: 1.1;
+  letter-spacing: .035em;
+}
+
+.landing-brand h1 span {
+  display: block;
+  color: #496079;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0;
+  margin-top: 3px;
+}
+
+.member-login button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  min-height: 37px;
+  border: 1px solid #c7d2fe;
+  border-radius: 8px;
+  background: #eef2ff;
+  color: #3730a3;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  padding: 0 16px;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.member-login {
+  display: grid;
+  grid-template-columns: 185px 155px auto;
+  align-items: end;
+  gap: 6px 10px;
+  margin-left: auto;
+}
+
+.member-login label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.member-login input {
+  border: 1px solid #bdccdc;
+  border-radius: 7px;
+  background: white;
+  color: #172033;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 400;
+  width: 100%;
+  min-width: 0;
+  height: 37px;
+  padding: 6px 9px;
+}
+
+.member-login button {
+  color: #fff;
+  background: #4338ca;
+  border-color: #4338ca;
+}
+
+.member-login button:hover { background: #3730a3; }
+.member-login button:disabled { opacity: .65; cursor: wait; }
+.member-login [role=alert] { grid-column: 1 / -1; color: #b91c1c; font-size: 13px; }
+.atlas-landing :is(button, input, a):focus-visible { outline: 3px solid #6366f1; outline-offset: 3px; }
+
+.demo-heading button, .atlas-landing footer button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: #274969;
+  font: inherit;
+  font-weight: 600;
+  font-size: 15px;
+  border: 0;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.demo-heading button:hover, .atlas-landing footer button:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.demo-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: 28px;
+}
+
+.demo-heading p {
+  margin-top: 6px;
+  color: #445b72;
+}
+
+.demo-heading h2 {
+  font-size: clamp(30px, 3.2vw, 44px);
+  letter-spacing: -0.035em;
+  line-height: 1.15;
+}
+
+.demo-mobile, .demo-desktop {
+  padding: clamp(30px, 3vw, 46px) 0;
+}
+
+.demo-mobile {
+  border-block: 1px solid #dae4ef;
+  background: linear-gradient(135deg, #eef2ff, #f7fafc 50%, #e6eff6);
+}
+
+.demo-phones {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4%;
+  text-align: center;
+}
+
+.demo-preview {
+  display: block;
+  padding: 0;
+  border: 1px solid #d3dfeb;
+  border-radius: 12px;
+  background: white;
+  overflow: hidden;
+  width: 100%;
+  box-shadow: 0 12px 30px -12px #0f32503b;
+  cursor: zoom-in;
+}
+
+.demo-preview img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.demo-phones .demo-preview {
+  width: min(100%, 260px);
+  margin: 0 auto 26px;
+  border: 6px solid #16283c;
+  border-radius: 27px;
+  box-shadow: 0 0 0 1px #93a6b9, 0 17px 32px -12px #122e4c52;
+}
+
+.demo-preview:hover, .demo-preview:focus-visible {
+  outline: 3px solid #4f46e5;
+  outline-offset: 4px;
+}
+
+.atlas-landing h3 {
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+
+.atlas-landing figcaption p {
+  color: #445b72;
+  margin: 6px auto 0;
+  max-width: 32ch;
+}
+
+.demo-desktop figure {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2.3fr);
+  align-items: center;
+  gap: 6%;
+}
+
+.demo-desktop figure + figure {
+  border-top: 1px solid #e2e8f0;
+  padding-top: 48px;
+  margin-top: 48px;
+}
+
+.demo-desktop figcaption {
+  grid-area: 1 / 1;
+}
+
+.demo-desktop figcaption p {
+  margin-left: 0;
+}
+
+.atlas-landing footer {
+  text-align: center;
+  color: #496079;
+  font-size: 14px;
+  padding: 24px;
+  background: #f1f5f9;
+}
+
+body:has(.demo-viewer[open]) {
+  overflow: hidden;
+}
+
+.demo-viewer {
+  max-width: 96vw;
+  max-height: 96dvh;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  color: #102e48;
+}
+
+.demo-viewer::backdrop {
+  background: rgb(8 24 42 / 82%);
+}
+
+.demo-tools {
+  padding: 6px;
+  gap: 4px;
+  text-align: center;
+  border-bottom: 1px solid #dbe2ea;
+}
+
+.demo-tools strong {
+  flex: 1;
+  font-size: 15px;
+}
+
+.demo-tools button {
+  width: 44px;
+  height: 44px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: inherit;
+  cursor: pointer;
+  font-size: 26px;
+}
+
+.demo-tools button:hover {
+  background: #eef2ff;
+}
+
+.demo-viewer img {
+  display: block;
+  margin: auto;
+  max-width: 96vw;
+  max-height: calc(96dvh - 60px);
+  cursor: zoom-in;
+}
+
+@media (max-width: 875px) {
+  .demo-bar { flex-wrap: wrap; gap: 9px; padding-bottom: 16px; }
+  .landing-brand { gap: 8px; }
+  .landing-brand img { width: 44px; height: 44px; }
+  .landing-brand h1 { font-size: 19px; }
+  .landing-brand h1 span { font-size: 12px; }
+  .member-login { width: 100%; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 7px; }
+  .member-login input, .member-login button { min-height: 42px; font-size: 16px; }
+  .member-login button { padding-inline: 12px; }
+}
+
+@media (max-width: 760px) {
+  .demo-heading button { font-size: 14px; gap: 4px; }
+
+  .demo-heading {
+    flex-direction: column;
+    text-align: center;
+    gap: 0;
+    margin-bottom: 20px;
+  }
+
+  .demo-phones, .demo-desktop figure {
+    grid-template-columns: 1fr;
+    gap: 32px;
+    text-align: center;
+  }
+
+  .demo-phones .demo-preview {
+    width: min(100%, 290px);
+    margin-bottom: 16px;
+  }
+
+  .demo-desktop figure {
+    gap: 18px;
+  }
+
+  .demo-desktop figcaption p {
+    margin-left: auto;
+  }
+}

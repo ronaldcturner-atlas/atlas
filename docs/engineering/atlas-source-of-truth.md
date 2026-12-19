@@ -548,6 +548,8 @@ Physicians are disabled rather than deleted. Domain access and domain-specific r
 
 ## Account Access and User Administration
 
+The signed-out landing page at `/` shows the mobile and desktop screenshot gallery with fictional names and sample schedules. Visitors can enlarge each screenshot. Registered users log in with Email and Password in the upper-right header, or below the brand on narrow screens. Signing in from a protected link preserves the requested path, query and fragment. Signed-in users still open Schedule at `/`.
+
 Successful login, including completion of a required first-login password change, opens the Schedule calendar rather than an administrative directory. Navigation and actions are then limited by the user's Domain permissions and Scheduler/User view.
 
 Creating a user or performing an Org Admin password reset issues a unique eight-character temporary password containing exactly one special character and at least one uppercase letter, lowercase letter, and digit. The temporary credential is shown once, invalidates the user's existing sessions when it replaces a password, and must be changed before the rest of Atlas can be used. An administrator must never retrieve, display, or reset a user's existing password merely to troubleshoot access.

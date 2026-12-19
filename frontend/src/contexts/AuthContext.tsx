@@ -93,28 +93,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   const login = async (username: string, password: string) => {
-    setIsLoading(true)
-    try {
-      const response = await fetch(`${API_BASE}/login/`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ username, password }),
-      })
+    // The sign-in form owns its pending state. Switching the whole app to
+    // loading here would unmount the form and discard failed login messages.
+    const response = await fetch(`${API_BASE}/login/`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    })
 
-      if (!response.ok) {
-        const data = await response.json()
-        throw new Error(data.error || data.detail || 'Login failed')
-      }
-
-      const userData = await response.json()
-      setCsrfToken(userData.csrfToken || '')
-      setUser(userData)
-    } finally {
-      setIsLoading(false)
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}))
+      throw new Error(data.error || data.detail || 'Unable to log in. Please try again.')
     }
+
+    const userData = await response.json()
+    setCsrfToken(userData.csrfToken || '')
+    setUser(userData)
   }
 
   const logout = async () => {

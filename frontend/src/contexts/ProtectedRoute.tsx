@@ -1,6 +1,6 @@
 import React, { ReactNode } from 'react'
 import { useAuth } from './AuthContext'
-import Login from '../components/Login'
+import LandingPage from '../components/LandingPage'
 
 export function ProtectedRoute({ children }: { children: ReactNode }) {
   const { isAuthenticated, isLoading } = useAuth()
@@ -16,7 +16,7 @@ export function ProtectedRoute({ children }: { children: ReactNode }) {
   }
 
   if (!isAuthenticated) {
-    return <Login />
+    return <LandingPage />
   }
 
   return <>{children}</>
