@@ -4529,6 +4529,66 @@ class ScheduleBuildWorkspaceApiTests(TestCase):
         self.assertEqual(issue['related_shifts'][0]['detail'], 'Locked open')
         self.assertEqual(review('FRESH_FILL')['conflicts'], [])
 
+    def test_request_review_manual_shift_on_skips_locked_open_and_uses_alternative(self):
+        from .optimizer_v3.runner import load_context
+
+        version = self._create_build_version()
+        manual = self._create_assignment_physician('manual-lock@example.com', 'Manual Lock', [self.facility])
+        contract = ContractUserAssignment.objects.get(physician=manual).contract
+        contract.manual_assignment_only = True
+        contract.save(update_fields=['manual_assignment_only'])
+        day = self.block.start_date
+        first = self._create_shift_instance(version, self.day_template, day)
+        first.is_locked_open = True
+        first.save(update_fields=['is_locked_open'])
+        request = ScheduleRequest.objects.create(
+            schedule_block=self.block, physician=manual, date=day,
+            request_type='SHIFT_ON', weight='HIGH',
+        )
+        request.shift_templates.add(self.day_template)
+        url = f'/api/schedule-versions/{version.id}/optimizer-preflight/'
+
+        def preflight(**options):
+            response = self.client.post(url, {'start_mode': 'FRESH_FILL', **options}, format='json')
+            self.assertEqual(response.status_code, 200)
+            return response.json()
+
+        report = preflight()
+        self.assertFalse(report['has_conflicts'])  # No overstaffing. The request warning is advisory.
+        issue, = report['request_review']['conflicts']
+        self.assertEqual(issue['dates'], [day.isoformat()])
+        self.assertEqual(issue['requests'][0]['id'], request.id)
+        self.assertEqual(issue['related_shifts'][0]['detail'], 'Locked open')
+        self.assertEqual(report['unresolved_requests'][0]['request_id'], request.id)
+        with self.assertRaisesMessage(ValueError, 'no_matching_shift_instance'):
+            load_context(version, None, 'FRESH_FILL')
+
+        second = self._create_shift_instance(version, self.overnight_template, day)
+        request.shift_templates.add(self.overnight_template)
+        report = preflight()
+        self.assertEqual(report['request_review']['conflicts'], [])
+        self.assertEqual(report['unresolved_requests'], [])
+        _, locks, _ = load_context(version, None, 'FRESH_FILL')
+        self.assertEqual(locks, {(second.id, manual.id)})
+
+        other = self._create_assignment_physician('second-seat@example.com', 'Second Seat', [self.facility])
+        competing = ScheduleRequest.objects.create(
+            schedule_block=self.block, physician=other, date=day,
+            request_type='SHIFT_ON', weight='FIXED', request_scope='ADMIN',
+        )
+        competing.shift_templates.add(self.overnight_template)
+        issue, = preflight()['request_review']['conflicts']
+        self.assertEqual(issue['requests'][0]['id'], competing.id)
+        self.assertIn('Manual Lock', issue['related_shifts'][0]['detail'])
+
+        # A selected source with no locked-open shifts supersedes the live lock.
+        source = OptimizerRun.objects.create(
+            schedule_version=version, run_number=1, status=OptimizerRun.Status.COMPLETED,
+            locked_open_shift_instance_ids=[],
+        )
+        self.assertEqual(preflight(currently_viewed_run_id=source.id)['request_review']['conflicts'], [])
+        self.assertFalse(ScheduleShiftAssignment.objects.filter(shift_instance__schedule_version=version).exists())
+
     def test_optimizer_preflight_blocks_locked_assignment_request_overstaffing(self):
         locked_physician = self._create_assignment_physician(
             'locked-preflight@example.com', 'Locked Preflight', facilities=[self.facility],

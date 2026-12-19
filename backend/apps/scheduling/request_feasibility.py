@@ -6,14 +6,16 @@ from time import monotonic
 from ortools.sat.python import cp_model
 
 from .block_user_planning import apply_block_user_plans
-from .models import ContractUserAssignment, OptimizerRun, ScheduleRequest
+from .models import ContractUserAssignment, ScheduleRequest
 from .optimizer import (
     _attach_published_boundary_context, _eligibility_map, _is_instance_eligible,
     _physician_display_name,
 )
 
 
-def review_request_placements(version, instances, assignments, manual_requests, start_mode, source_run):
+def review_request_placements(
+    version, instances, assignments, manual_reservations, *, locked_open, suppressed,
+):
     block = version.schedule_block
     contracts = apply_block_user_plans(
         ContractUserAssignment.objects.filter(
@@ -28,15 +30,6 @@ def review_request_placements(version, instances, assignments, manual_requests, 
         schedule_block=block, date__range=(block.start_date, block.end_date),
         weight__in=[ScheduleRequest.Weight.HIGH, ScheduleRequest.Weight.FIXED],
     ).select_related('physician__user').prefetch_related('shift_templates').order_by('date', 'id')
-    if start_mode == OptimizerRun.StartMode.ORIGINAL_PUBLISHED_SCHEDULE:
-        locked_open = set((version.original_published_snapshot or {}).get('locked_open_shift_instance_ids', []))
-        suppressed = set()
-    elif source_run is not None:
-        locked_open = set(source_run.locked_open_shift_instance_ids or [])
-        suppressed = set(source_run.suppressed_shift_instance_ids or [])
-    else:
-        locked_open = {shift.id for shift in instances if shift.is_locked_open}
-        suppressed = set()
 
     by_date = defaultdict(list)
     immutable = defaultdict(list)
@@ -51,24 +44,16 @@ def review_request_placements(version, instances, assignments, manual_requests, 
     for assignment in assignments:
         contract = contract_by_physician.get(assignment.physician_id)
         fixed = assignment.is_locked or (contract and contract.manual_assignment_only)
-        if fixed and assignment.shift_instance_id in visible:
+        if fixed and assignment.shift_instance_id in visible and assignment.shift_instance_id not in locked_open:
             occupied[assignment.shift_instance_id].add(assignment.physician_id)
             names[assignment.physician_id] = _physician_display_name(assignment.physician)
 
-    # Authoritative manual-only Shift On entries on unavailable dates are
-    # inert. A suppressed first choice may leave a different dated shift.
     plans = block.user_planning_settings or {}
-    for request in manual_requests:
-        if request.date.isoformat() in (plans.get(str(request.physician_id), {}).get('unavailable_dates') or ()):
-            continue
-        ids = {template.id for template in request.shift_templates.all()}
-        matches = (s for s in by_date[request.date] if s.shift_template_id in ids)
-        shift = min(matches, key=lambda s: (s.start_datetime, s.end_datetime, s.id), default=None)
-        if shift is not None:
-            occupied[shift.id].add(request.physician_id)
-            reservations[(shift.id, request.physician_id)].append(
-                f'{request.get_weight_display()} Shift On #{request.id}'
-            )
+    for request, shift in manual_reservations:
+        occupied[shift.id].add(request.physician_id)
+        reservations[(shift.id, request.physician_id)].append(
+            f'{request.get_weight_display()} Shift On #{request.id}'
+        )
     for shift_id, physician_ids in occupied.items():
         for physician_id in physician_ids:
             immutable[physician_id].append(visible[shift_id])
@@ -131,10 +116,10 @@ def review_request_placements(version, instances, assignments, manual_requests, 
         blockers = set()
         contract = contract_by_physician.get(pid)
         for shift in matches:
-            if not contract or contract.manual_assignment_only or not _is_instance_eligible(shift, pid, eligibility):
-                continue
             if shift.id in locked_open:
                 blockers.add((shift, 'Locked open'))
+                continue
+            if not contract or contract.manual_assignment_only or not _is_instance_eligible(shift, pid, eligibility):
                 continue
             if len(occupied[shift.id]) >= shift.required_staffing:
                 for owner in occupied[shift.id]:

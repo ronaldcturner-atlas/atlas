@@ -6051,8 +6051,22 @@ def _optimizer_authoritative_coverage_preflight(version, start_mode, source_run,
         .order_by('date', 'start_datetime', 'id')
     )
     instance_by_id = {instance.id: instance for instance in instances}
+    if start_mode == OptimizerRun.StartMode.ORIGINAL_PUBLISHED_SCHEDULE:
+        locked_open = set((version.original_published_snapshot or {}).get('locked_open_shift_instance_ids', []))
+        suppressed = set()
+    elif source_run is not None:
+        locked_open = set(source_run.locked_open_shift_instance_ids or [])
+        suppressed = set(source_run.suppressed_shift_instance_ids or [])
+    else:
+        locked_open = {instance.id for instance in instances if instance.is_locked_open}
+        suppressed = set()
+
+    # Resolve manual-only Shift On reservations once for both preflight checks.
+    # As in V3, the first matching instance must actually be available to staff.
     instances_by_date_template = {}
     for instance in instances:
+        if instance.id in locked_open or instance.id in suppressed:
+            continue
         instances_by_date_template.setdefault(
             (instance.date, instance.shift_template_id), [],
         ).append(instance)
@@ -6158,8 +6172,13 @@ def _optimizer_authoritative_coverage_preflight(version, start_mode, source_run,
         .prefetch_related('shift_templates')
         .order_by('date', 'id')
     )
+    plans = version.schedule_block.user_planning_settings or {}
+    manual_reservations = []
     unresolved_requests = []
     for schedule_request in requests:
+        plan = plans.get(str(schedule_request.physician_id), {})
+        if schedule_request.date.isoformat() in (plan.get('unavailable_dates') or ()):
+            continue
         matching_instances = []
         for template in schedule_request.shift_templates.all():
             matching_instances.extend(
@@ -6176,10 +6195,11 @@ def _optimizer_authoritative_coverage_preflight(version, start_mode, source_run,
                 'physician_id': schedule_request.physician_id,
                 'physician': physician_name(schedule_request.physician),
                 'date': schedule_request.date.isoformat(),
-                'reason': 'No matching dated shift exists.',
+                'reason': 'No matching dated shift is available.',
             })
             continue
         instance = matching_instances[0]
+        manual_reservations.append((schedule_request, instance))
         key = (instance.id, schedule_request.physician_id)
         contributor = contributors_by_instance.setdefault(instance.id, {}).setdefault(
             key,
@@ -6232,7 +6252,8 @@ def _optimizer_authoritative_coverage_preflight(version, start_mode, source_run,
     }
     if review_requests:
         report['request_review'] = review_request_placements(
-            version, instances, normalized_assignments, requests, start_mode, source_run,
+            version, instances, normalized_assignments, manual_reservations,
+            locked_open=locked_open, suppressed=suppressed,
         )
     return report
 
