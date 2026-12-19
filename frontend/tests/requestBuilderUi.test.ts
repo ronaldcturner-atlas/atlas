@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { blockedBulkRequestError, removeBulkRequestDate } from '../src/components/RequestBuilderView'
 
 const requestBuilderSource = readFileSync(
   new URL('../src/components/RequestBuilderView.tsx', import.meta.url),
@@ -12,6 +13,18 @@ const requestBuilderStyles = readFileSync(
 )
 
 describe('Schedule Block request overview', () => {
+  it('lets a scheduler remove a date that became blocked after selection or switching from Admin to User', () => {
+    const selected = ['2027-07-03', '2027-07-04', '2027-07-05']
+    const blocked = new Set(['2027-07-04'])
+    expect(blockedBulkRequestError(selected, 'ADMIN', blocked)).toBeNull()
+    expect(blockedBulkRequestError(selected, 'USER', blocked)).toContain('2027-07-04')
+    const remaining = removeBulkRequestDate(selected, '2027-07-04')
+    expect(remaining).toEqual(['2027-07-03', '2027-07-05'])
+    expect(blockedBulkRequestError(remaining, 'USER', blocked)).toBeNull()
+    expect(removeBulkRequestDate(remaining, '2027-07-04')).toEqual(remaining)
+    expect(removeBulkRequestDate(['2027-07-04'], '2027-07-04')).toEqual([])
+  })
+
   it('shows separate User and Admin priority and weekend totals', () => {
     expect(requestBuilderSource).toContain('Schedule Block Request Totals')
     expect(requestBuilderSource).toContain("(['USER', 'ADMIN'] as RequestScope[])")

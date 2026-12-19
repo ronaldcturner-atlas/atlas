@@ -236,6 +236,18 @@ function isDateWithinBlock(value: string, startDate: string, endDate: string) {
   return value >= startDate && value <= endDate
 }
 
+// Selected-date chips only remove dates. A scope or calendar change can make
+// an existing selection invalid, but it must always be possible to remove it.
+export function removeBulkRequestDate(dates: string[], date: string) {
+  return dates.filter(value => value !== date)
+}
+
+export function blockedBulkRequestError(dates: string[], scope: RequestScope, blocked: ReadonlySet<string>) {
+  if (scope !== 'USER') return null
+  const invalid = dates.filter(date => blocked.has(date))
+  return invalid.length ? `Remove ${invalid.join(', ')} from Selected Dates. User requests are blocked on the listed dates.` : null
+}
+
 function nextIndividualRequestDate(value: string, blockEndDate: string) {
   const current = parseIsoDateToUtc(value)
   if (current.getUTCDate() === endOfMonthUtc(current).getUTCDate()) {
@@ -626,6 +638,7 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
     selectedGroupIds,
     bulkSelectedDates,
     bulkScope,
+    contextData?.schedule_block.user_request_blocked_dates,
     bulkRequestType,
     bulkWeight,
     bulkShiftTemplateIds,
@@ -1095,22 +1108,6 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
     setBulkSelectedDates(patternDates)
   }
 
-  const toggleBulkDate = (dateValue: string) => {
-    if (!isDateWithinBlock(dateValue, block.start_date, block.end_date)) {
-      return
-    }
-    if (bulkScope === 'USER' && blockedDateSet.has(dateValue)) {
-      setError('User-submitted requests are blocked on this date.')
-      return
-    }
-    setBulkSelectedDates((current) => {
-      if (current.includes(dateValue)) {
-        return current.filter((value) => value !== dateValue)
-      }
-      return [...current, dateValue].sort()
-    })
-  }
-
   const beginCreateGroup = () => {
     setEditingGroupId(null)
     setGroupName('')
@@ -1205,6 +1202,9 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
     if (bulkSelectedDates.some((dateValue) => !isDateWithinBlock(dateValue, block.start_date, block.end_date))) {
       return 'Every selected date must be within this Schedule Block.'
     }
+
+    const blockedError = blockedBulkRequestError(bulkSelectedDates, bulkScope, blockedDateSet)
+    if (blockedError) return blockedError
 
     if (bulkRequestType === 'SHIFT_ON' && bulkShiftTemplateIds.length !== 1) {
       return 'Select exactly one shift that is available on every selected date.'
@@ -2053,7 +2053,10 @@ export default function RequestBuilderView({ block, forceUserView = false, physi
                     key={dateValue}
                     type="button"
                     className="facility-chip request-selected-date-chip"
-                    onClick={() => toggleBulkDate(dateValue)}
+                    onClick={() => {
+                      setBulkSelectedDates(current => removeBulkRequestDate(current, dateValue))
+                      setError(null)
+                    }}
                     title="Click to remove this date"
                   >
                     {dateValue}
