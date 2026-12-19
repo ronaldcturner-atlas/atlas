@@ -1,0 +1,46 @@
+body.schedule-light-theme { color: #172d48; background: #f4f7fb; --accent: #215da8; }
+[hidden] { display: none !important; }
+.login-card { width: 100%; max-width: 468px; padding: clamp(22px, 5vw, 32px); }
+.login-form { gap: 16px; margin-bottom: 10px; }
+.login-card:has(#code:enabled) .login-logo { width: 60px; }
+.login-card:has(#code:enabled) #intro { display: none; }
+.login-header { margin-bottom: 14px; }
+.login-logo { width: 94px; }
+.login-card h1, .leads h1 { margin: 0; font-size: 26px; letter-spacing: -.6px; }
+.login-card p, .leads p { color: #466078; line-height: 1.55; }
+.login-card #intro { margin: 0 0 22px; font-size: 15px; }
+.login-card #disclosure { font-size: 14px; }
+.login-card #disclosure p, .login-card #status { margin: 0; }
+.login-card #disclosure p + p { margin-top: 10px; }
+.login-card #status.login-error { color: #a21b21; }
+.contact { display: flex; gap: 10px; margin-top: 14px; line-height: 1.5; font-weight: 500; }
+.contact input { width: 17px; height: 17px; flex-shrink: 0; margin: 2px 0; }
+.form-input { min-width: 0; font-size: 16px; }
+.form-input[readonly] { background: #f4f7fb; }
+#code { letter-spacing: .35em; }
+#actions, .leads .bar, .leads .bar div, .leads form, .leads nav { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+#actions, .login-demo-link { margin: 0 auto; }
+#actions button, .leads button:not(.login-button) { min-height: 40px; border: 1px solid #c5d5e7; color: #194d84; background: #fff; border-radius: 8px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+#actions button:hover, .leads button:not(.login-button):hover { background: #f0f5fc; }
+.login-button { text-transform: none; font-size: 16px; letter-spacing: normal; }
+#actions button:disabled, .leads button:disabled { opacity: .5; cursor: default; }
+.leads .bar { background: #172d48; color: white; padding: 14px 5vw; justify-content: space-between; }
+.leads img { border-radius: 7px; }
+.leads main { width: min(90%, 1220px); margin: 36px auto; }
+.leads h2 { margin: 0 0 4px; font-size: 22px; }
+.leads form { margin: 20px 0; }
+#search { flex: 1; max-width: 440px; }
+#export { margin-left: auto; }
+.sheet { overflow-x: auto; border-radius: 12px; background: white; border: 1px solid #d4dfef; }
+.leads table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
+.leads :is(td, th) { padding: 12px 16px; border-bottom: 1px solid #e4ebf4; color: #233b55; }
+.leads th { background: #e8eff8; }
+.leads nav, .leads dialog form { justify-content: flex-end; margin: 16px 0 0; }
+.leads button.danger:not(.login-button) { color: #ac2330; }
+.leads dialog { border: none; border-radius: 14px; padding: 26px; max-width: min(420px, 95%); overflow-wrap: anywhere; }
+.leads dialog::backdrop { background: rgb(11 35 61 / .5); }
+@media (max-width: 540px) {
+  #search, #export { flex-basis: 100%; }
+  .leads h1 { font-size: 21px; }
+  .leads .bar img { width: 36px; height: 36px; }
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo | ATLAS Scheduling</title>
+  <link rel="icon" href="/atlas-logo.png">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/access.css">
+  <script type="module" src="/access.js"></script>
+</head>
+<body class="schedule-light-theme">
+  <main class="login-container">
+    <section class="login-card" aria-labelledby="title">
+      <header class="login-header">
+        <img class="login-logo" src="/atlas-logo.png" alt="ATLAS">
+        <h1 id="title">Try ATLAS Scheduling</h1>
+      </header>
+      <p id="intro">Build a sample schedule in a guided simulation. Only selected features are available. Optimizer results are staged and your sample schedule is never saved.</p>
+      <form class="login-form" id="access" method="post">
+        <label class="form-group"><span class="form-label">Email address</span>
+          <input class="form-input" id="email" type="email" autocomplete="email" maxlength="254" required>
+        </label>
+        <div id="disclosure">
+          <p>Sign in as a guest with a one-time email code. You can use your existing ATLAS email. This won’t create or change an account or password.</p>
+          <p>We save your verified email, visit dates, visit count and latest contact preference in a separate Demo Leads list.</p>
+          <label class="contact"><input type="checkbox" id="contact">I’d like to hear from ATLAS about scheduling for my group. (Optional)</label>
+        </div>
+        <label class="form-group" id="challenge" hidden><span class="form-label">Six-digit code</span>
+          <input id="code" class="form-input" type="text" pattern="[0-9]{6}" maxlength="6" inputmode="numeric" autocomplete="one-time-code" disabled>
+        </label>
+        <p id="status" role="status" hidden></p>
+        <button type="submit" class="login-button" id="submit">Email me a code</button>
+        <div id="actions" hidden>
+          <button type="button" id="resend">Resend code</button>
+          <button type="button" id="change">Change email</button>
+        </div>
+      </form>
+      <a class="login-demo-link" href="https://www.atlasscheduling.com/">Back to ATLAS</a>
+    </section>
+  </main>
+</body>
+</html>

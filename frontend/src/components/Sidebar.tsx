@@ -1,6 +1,7 @@
 import React from 'react'
 
 type SidebarProps = {
+  persistCollapse?: boolean
   activeView: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'calendar-sync' | 'org-setup'
   onSelectView: (view: 'my-schedule' | 'stats' | 'shift-builder' | 'schedule-blocks' | 'contracts' | 'facilities' | 'physicians' | 'roles' | 'organization' | 'notifications' | 'calendar-sync' | 'org-setup') => void
   userView: boolean
@@ -12,14 +13,14 @@ type SidebarProps = {
   canManageOrgSetup: boolean
 }
 
-export default function Sidebar({ activeView, onSelectView, userView, canManageOrganization, canViewRoles, canManageShiftTemplates, canManageFacilities, canManageContracts, canManageOrgSetup }: SidebarProps){
+export default function Sidebar({ activeView, onSelectView, userView, canManageOrganization, canViewRoles, canManageShiftTemplates, canManageFacilities, canManageContracts, canManageOrgSetup, persistCollapse = true }: SidebarProps){
   const [collapsed, setCollapsed] = React.useState(() => (
-    window.localStorage.getItem('atlas-sidebar-collapsed') === 'true'
+    persistCollapse && window.localStorage.getItem('atlas-sidebar-collapsed') === 'true'
   ))
   const toggleCollapsed = () => {
     setCollapsed((current) => {
       const next = !current
-      window.localStorage.setItem('atlas-sidebar-collapsed', String(next))
+      if (persistCollapse) window.localStorage.setItem('atlas-sidebar-collapsed', String(next))
       return next
     })
   }
